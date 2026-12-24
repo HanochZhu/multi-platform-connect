@@ -89,10 +89,6 @@ export function parseGitHubRemote(remoteUrl: string): GitHubRepo | null {
   return null;
 }
 
-export function autoUpdateDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.MPC_NO_AUTO_UPDATE === "1" || env.MPC_UPDATED === "1";
-}
-
 function logLine(options: AutoUpdateOptions, message: string): void {
   (options.log ?? ((text) => console.error(text)))(message);
 }
