@@ -14,9 +14,13 @@ describe("device registry", () => {
       deviceName: "registry-device",
       advertise: false,
     });
-    const discovery = new DeviceDiscovery({ localPort: agent.port });
+    const discovery = new DeviceDiscovery({ localPort: agent.port, lan: false });
     discovery.start();
-    const registry = new DeviceRegistry(discovery, token);
+    const registry = new DeviceRegistry(discovery, {
+      token,
+      deviceId: "device-registry",
+      deviceName: "registry-device",
+    });
 
     try {
       const devices = await registry.refresh();

@@ -6,8 +6,37 @@ import type {
   ExecResult,
   InputRequest,
   InputResult,
+  PairPendingResult,
+  PairResult,
   ScreenshotResult,
 } from "./protocol.js";
+
+export class PairingPendingError extends Error {
+  readonly code: string;
+  readonly deviceId: string;
+  readonly deviceName: string;
+
+  constructor(pending: PairPendingResult) {
+    super(`pairing confirmation required: ${pending.code}`);
+    this.name = "PairingPendingError";
+    this.code = pending.code;
+    this.deviceId = pending.deviceId;
+    this.deviceName = pending.deviceName;
+  }
+}
+
+export interface ClientIdentity {
+  deviceId: string;
+  deviceName: string;
+}
+
+function isPairPendingResult(payload: unknown): payload is PairPendingResult {
+  if (!payload || typeof payload !== "object") {
+    return false;
+  }
+  const value = payload as Partial<PairPendingResult>;
+  return value.pending === true && typeof value.code === "string" && Boolean(value.code);
+}
 
 interface RequestOptions {
   method: string;
@@ -20,7 +49,8 @@ export class AgentClient {
   constructor(
     private readonly host: string,
     private readonly port: number,
-    private readonly token: string,
+    private token: string,
+    private readonly identity?: ClientIdentity,
   ) {}
 
   async health(timeoutMs = 1_500): Promise<boolean> {
@@ -34,6 +64,32 @@ export class AgentClient {
     } catch {
       return false;
     }
+  }
+
+  async pair(timeoutMs = 5_000): Promise<PairResult> {
+    if (!this.identity) {
+      throw new Error("Cannot pair without a local device identity");
+    }
+    const response = await this.request("/v1/pair", {
+      method: "POST",
+      timeoutMs,
+      auth: false,
+      body: {
+        deviceId: this.identity.deviceId,
+        deviceName: this.identity.deviceName,
+      },
+    });
+    const payload = (await response.json()) as (PairResult | PairPendingResult) & {
+      error?: string;
+    };
+    if (isPairPendingResult(payload)) {
+      throw new PairingPendingError(payload);
+    }
+    if (!response.ok) {
+      throw new Error(payload.error || `HTTP ${response.status}`);
+    }
+    this.token = payload.token;
+    return payload;
   }
 
   async info(timeoutMs = 3_000): Promise<DeviceInfo> {

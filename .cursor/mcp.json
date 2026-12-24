@@ -1,8 +1,8 @@
 {
   "mcpServers": {
-    "multi-platform-connect": {
-      "command": "npx",
-      "args": ["tsx", "src/cli.ts", "mcp"]
+    "mpc": {
+      "command": "node",
+      "args": ["bin/mpc.js", "mcp"]
     }
   }
 }

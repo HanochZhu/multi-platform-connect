@@ -1,9 +1,9 @@
 ---
 name: install-multi-platform-connect
-description: Installs and verifies the multi-platform-connect LAN peer and MCP server. Use when the user asks to install, set up, bootstrap, or configure multi-platform-connect, or when following the README one-line install.
+description: Installs and verifies the multi-platform-connect (mpc) LAN peer and MCP server. Use when the user asks to install, set up, bootstrap, or configure multi-platform-connect or mpc, or when following the README one-line install.
 ---
 
-# Install multi-platform-connect
+# Install multi-platform-connect (mpc)
 
 Follow these steps in order. Do not skip verification.
 
@@ -13,12 +13,11 @@ Follow these steps in order. Do not skip verification.
 Install progress:
 - [ ] 1. Check Node.js 20+
 - [ ] 2. Clone and npm install
-- [ ] 3. Share or create the token
-- [ ] 4. Configure MCP
-- [ ] 5. Start the local peer
-- [ ] 6. Check ports and OS permissions
-- [ ] 7. Verify health and devices
-- [ ] 8. Report results to the user
+- [ ] 3. Configure MCP
+- [ ] 4. Start the local peer
+- [ ] 5. Check ports and OS permissions
+- [ ] 6. Verify health and devices
+- [ ] 7. Report results to the user
 ```
 
 ## 1. Check Node.js
@@ -44,27 +43,25 @@ Then:
 npm install
 ```
 
-Work from the repository root for every later command.
+Work from the repository root for every later command. After install, the short command is `npx mpc`.
 
-## 3. Share or create the token
+The first connection between two machines does not need a shared token. Each peer keeps its own token in `~/.multi-platform-connect/config.json` (`%USERPROFILE%\.multi-platform-connect\config.json` on Windows).
 
-Peers authenticate with one shared token stored in `~/.multi-platform-connect/config.json` (`%USERPROFILE%\.multi-platform-connect\config.json` on Windows).
+Check `accessMode` in that config:
 
-- If the user provided a token, persist it before starting anything: write that value into `config.json` as `token`, or export `MPC_TOKEN` for the current process.
-- If the user did not provide a token, run `npx tsx src/cli.ts token` once to create config, then keep that token and send it back so other machines can join.
+- `all` (default): the first connection shows a prompt, then the peer is remembered.
+- `whitelist`: the first connection shows the same 6-digit code on both machines. Confirm it on the accessed machine with `npx mpc pair confirm <code>`.
 
-Every machine on the LAN must use the same token.
-
-## 4. Configure MCP
+## 3. Configure MCP
 
 This repo already contains `.cursor/mcp.json`:
 
 ```json
 {
   "mcpServers": {
-    "multi-platform-connect": {
-      "command": "npx",
-      "args": ["tsx", "src/cli.ts", "mcp"]
+    "mpc": {
+      "command": "node",
+      "args": ["bin/mpc.js", "mcp"]
     }
   }
 }
@@ -72,19 +69,19 @@ This repo already contains `.cursor/mcp.json`:
 
 If the current agent environment needs an explicit MCP config, register the same command with `cwd` set to the repository root. Starting MCP also starts the local peer.
 
-## 5. Start the local peer
+## 4. Start the local peer
 
 Keep one of these running:
 
 ```bash
-npx tsx src/cli.ts agent
+npx mpc agent
 ```
 
 or enable the MCP server, which starts the peer automatically.
 
 A successful peer start prints a LAN URL such as `http://192.168.1.20:17890`. Leave that process running.
 
-## 6. Ports and OS permissions
+## 5. Ports and OS permissions
 
 The machine must accept:
 
@@ -101,36 +98,36 @@ Platform notes:
 - Linux computer-use: `xdotool`
 - Windows: built-in PowerShell is enough
 
-## 7. Verify
+## 6. Verify
 
 ```bash
 curl http://127.0.0.1:17890/health
-npx tsx src/cli.ts devices
+npx mpc devices
 ```
 
-Health should return `{"ok":true}`. Other LAN peers should appear with `authorized: true`. If a peer is online but `authorized` is `false`, the tokens do not match.
+Health should return `{"ok":true}`. Other LAN peers should appear with `authorized: true` after pairing. In `all` mode, the first successful listing pairs the machines and the target peer prints a prompt. In `whitelist` mode, both machines show a 6-digit code and the peer stays unauthorized until `pair confirm` succeeds.
 
 If discovery fails, register the other machine:
 
 ```bash
-npx tsx src/cli.ts peer add <host:port>
+npx mpc peer add <host:port>
 ```
 
 Optional remote checks:
 
 ```bash
-npx tsx src/cli.ts screenshot --device <device-id> --out remote.png
-npx tsx src/cli.ts exec --device <device-id> -- uname -a
+npx mpc screenshot --device <device-id> --out remote.png
+npx mpc exec --device <device-id> -- uname -a
 ```
 
-## 8. Report to the user
+## 7. Report to the user
 
 Return:
 
 - Install path
-- Shared token
 - LAN address and port `17890`
 - Whether MCP is configured
 - Whether `devices` shows authorized peers
 - Any permission or firewall action the user still must do
 - That later tests use `list_devices`, `select_device`, `screenshot`, `run_command`, and the `computer_*` tools
+- The current `accessMode`, and that whitelist mode needs a matching 6-digit code on both machines

@@ -48,29 +48,32 @@ export class DeviceDiscovery {
       beaconPort?: number;
       peers?: string[];
       localPort?: number;
+      lan?: boolean;
     } = {},
   ) {}
 
   start(): void {
-    this.bonjour = new Bonjour();
-    const browser = this.bonjour.find({ type: SERVICE_TYPE }, (service) => {
-      this.upsertFromService(service);
-    });
-    browser.on("up", (service) => this.upsertFromService(service));
-    browser.on("down", (service) => {
-      const host = serviceHost(service);
-      if (!host) {
-        return;
-      }
-      this.endpoints.delete(endpointKey(host, service.port));
-    });
-    this.browserStop = () => browser.stop();
+    if (this.options.lan !== false) {
+      this.bonjour = new Bonjour();
+      const browser = this.bonjour.find({ type: SERVICE_TYPE }, (service) => {
+        this.upsertFromService(service);
+      });
+      browser.on("up", (service) => this.upsertFromService(service));
+      browser.on("down", (service) => {
+        const host = serviceHost(service);
+        if (!host) {
+          return;
+        }
+        this.endpoints.delete(endpointKey(host, service.port));
+      });
+      this.browserStop = () => browser.stop();
 
-    const beaconPort = this.options.beaconPort ?? DEFAULT_BEACON_PORT;
-    const socket = createSocket({ type: "udp4", reuseAddr: true });
-    socket.on("message", (message, remote) => this.onBeacon(message, remote));
-    socket.bind(beaconPort);
-    this.beaconSocket = socket;
+      const beaconPort = this.options.beaconPort ?? DEFAULT_BEACON_PORT;
+      const socket = createSocket({ type: "udp4", reuseAddr: true });
+      socket.on("message", (message, remote) => this.onBeacon(message, remote));
+      socket.bind(beaconPort);
+      this.beaconSocket = socket;
+    }
 
     if (this.options.localPort) {
       this.upsert({

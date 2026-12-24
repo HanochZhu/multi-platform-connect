@@ -1,10 +1,10 @@
 {
   "name": "multi-platform-connect",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "LAN MCP toolkit for agent-driven cross-platform testing",
   "type": "module",
   "bin": {
-    "mpc": "./src/cli.ts"
+    "mpc": "./bin/mpc.js"
   },
   "scripts": {
     "mcp": "tsx src/cli.ts mcp",

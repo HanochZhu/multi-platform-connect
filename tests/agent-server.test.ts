@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { startAgent } from "../src/agent-server.js";
 import { AgentClient } from "../src/client.js";
+import {
+  confirmPendingPair,
+  memoryPairingStore,
+  memoryPendingStore,
+} from "../src/pairing.js";
 
 describe("agent server", () => {
   it("exposes info and command execution behind the shared token", async () => {
@@ -33,6 +38,81 @@ describe("agent server", () => {
       });
       assert.equal(result.stdout, "pong");
       assert.equal(result.exitCode, 0);
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it("allows the first LAN connection after a prompt and without a shared token", async () => {
+    const prompts: string[] = [];
+    const agent = await startAgent({
+      port: 0,
+      token: "server-token",
+      deviceId: "device-1",
+      deviceName: "test-mac",
+      advertise: false,
+      onFirstPair: (peer) => {
+        prompts.push(`${peer.name}:${peer.id}`);
+      },
+    });
+    const peer = new AgentClient("127.0.0.1", agent.port, "other-token", {
+      deviceId: "device-2",
+      deviceName: "peer-linux",
+    });
+    const stranger = new AgentClient("127.0.0.1", agent.port, "wrong-token");
+
+    try {
+      await assert.rejects(() => peer.info(), /unauthorized/);
+      await assert.rejects(() => stranger.pair(), /Cannot pair without a local device identity/);
+
+      const paired = await peer.pair();
+      assert.equal(paired.token, "server-token");
+      assert.deepEqual(prompts, ["peer-linux:device-2"]);
+
+      const info = await peer.info();
+      assert.equal(info.id, "device-1");
+
+      await peer.pair();
+      assert.deepEqual(prompts, ["peer-linux:device-2"]);
+      await assert.rejects(() => stranger.info(), /unauthorized/);
+    } finally {
+      await agent.close();
+    }
+  });
+
+  it("requires a matching 6-digit code before whitelist pairing completes", async () => {
+    const prompts: Array<{ id: string; code?: string }> = [];
+    const pairingStore = memoryPairingStore();
+    const pendingStore = memoryPendingStore();
+    const agent = await startAgent({
+      port: 0,
+      token: "server-token",
+      deviceId: "device-1",
+      deviceName: "test-mac",
+      advertise: false,
+      accessMode: "whitelist",
+      pairingStore,
+      pendingStore,
+      onFirstPair: (peer) => {
+        prompts.push({ id: peer.id, code: peer.code });
+      },
+    });
+    const peer = new AgentClient("127.0.0.1", agent.port, "other-token", {
+      deviceId: "device-2",
+      deviceName: "peer-linux",
+    });
+
+    try {
+      await assert.rejects(() => peer.pair(), /pairing confirmation required: \d{6}/);
+      assert.equal(prompts.length, 1);
+      const code = prompts[0]?.code;
+      assert.match(code ?? "", /^\d{6}$/);
+      await assert.rejects(() => peer.info(), /unauthorized/);
+
+      await confirmPendingPair(code ?? "", { pairingStore, pendingStore });
+      const paired = await peer.pair();
+      assert.equal(paired.token, "server-token");
+      assert.equal((await peer.info()).id, "device-1");
     } finally {
       await agent.close();
     }

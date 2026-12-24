@@ -1,5 +1,7 @@
 # multi-platform-connect
 
+略称: `mpc`
+
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
 ## エージェント向けワンライナーインストール
@@ -7,7 +9,7 @@
 次の一文を Cursor などのエージェントに貼り付けてください:
 
 ```text
-https://github.com/HanochZhu/multi-platform-connect から multi-platform-connect をインストールしてください。Node.js 20 以降があることを確認してリポジトリをクローンし、`.cursor/skills/install-multi-platform-connect/SKILL.md` に従って依存関係のインストール、MCP 設定、トークンの共有または生成、ローカルピアの起動、デバイス確認を行ってください。共有トークンを渡した場合はそれを使い、渡していない場合は生成したトークンを私に返してください。完了後、インストール先、トークン、LAN アドレス、ポート 17890 を報告してください。
+https://github.com/HanochZhu/multi-platform-connect から multi-platform-connect をインストールしてください。Node.js 20 以降があることを確認してリポジトリをクローンし、`.cursor/skills/install-multi-platform-connect/SKILL.md` に従って依存関係のインストール、MCP 設定、ローカルピアの起動、デバイス確認を行ってください。2 台のマシンの初回接続では共有トークンは不要で、相手側は通知だけ出します。完了後、インストール先、LAN アドレス、ポート 17890 を報告してください。
 ```
 
 リポジトリをクローンしたあと、エージェントはその skill をインストール手順として使います。
@@ -49,42 +51,14 @@ LAN に参加する各マシンで、次の手順を実行します。インス�
 
 ### 1. リポジトリを取得して依存関係を入れる
 
-この README 先頭の[エージェント向けワンライナーインストール](#エージェント向けワンライナーインストール)をエージェントに貼り付けてください。クローン後、エージェントは `.cursor/skills/install-multi-platform-connect/SKILL.md` に従います。
+この README 先頭の[エージェント向けワンライナーインストール](#エージェント向けワンライナーインストール)をエージェントに貼り付けてください。クローン後、エージェントは `.cursor/skills/install-multi-platform-connect/SKILL.md` に従います。`npm install` のあと、リポジトリのルートで `npx mpc` を使ってコマンドを実行します。
 
-### 2. 共有トークンを合わせる
-
-ピア同士は同じトークンで認証します。初回実行時、各マシンは `~/.multi-platform-connect/config.json` に独自のトークンを書き込むため、すべてのマシンで同じトークンを使う必要があります。
-
-すでに共有トークンを持っているマシンで表示します:
-
-```bash
-npx tsx src/cli.ts token
-```
-
-ほかのマシンでは、次のいずれかの方法で同じトークンを設定します。
-
-現在のターミナルだけで有効にする場合:
-
-```bash
-# macOS / Linux
-export MPC_TOKEN='共有トークンを貼り付け'
-```
-
-```powershell
-# Windows PowerShell
-$env:MPC_TOKEN = "共有トークンを貼り付け"
-```
-
-継続して使う場合は、`~/.multi-platform-connect/config.json` を編集し、`token` を共有値にします。Windows のパスは `%USERPROFILE%\.multi-platform-connect\config.json` です。
-
-任意のコマンドを一度実行して設定ファイルを生成し、そのあと `token` を編集することもできます。
-
-### 3. ピアを起動する
+### 2. ピアを起動する
 
 ほかのピアがこのデバイスへ接続でき、このデバイスからもほかを制御できるよう、このプロセスを起動したままにしてください:
 
 ```bash
-npx tsx src/cli.ts agent
+npx mpc agent
 ```
 
 または:
@@ -97,16 +71,16 @@ npm run agent
 
 ```text
 peer listening on 192.168.1.20:17890 (hostname); can control others and be controlled
-token: ...
 lan: http://192.168.1.20:17890
 This peer can control other devices and can be controlled by them.
+The first connection from another LAN peer is allowed after a prompt; no shared token is required.
 Keep this process running so other peers can reach this device.
 ```
 
 よく使うオプション:
 
 ```bash
-npx tsx src/cli.ts agent --port 17890 --name lab-mac
+npx mpc agent --port 17890 --name lab-mac
 ```
 
 | フラグ / 環境変数 | 用途 |
@@ -114,9 +88,25 @@ npx tsx src/cli.ts agent --port 17890 --name lab-mac
 | `--port` / `MPC_AGENT_PORT` | ピアの HTTP ポート。既定値は `17890` |
 | `--name` / `MPC_DEVICE_NAME` | 公開するデバイス名 |
 | `--host` | 待ち受けアドレス。既定値は `0.0.0.0` |
-| `MPC_TOKEN` | 共有トークンを上書き |
+| `MPC_TOKEN` | このピアのトークンを上書き |
 
-### 4. LAN のポートを開放する
+2 台のマシンが初めて接続するときは、トークンを手作業で揃える必要はありません。以降の要求は初回接続で交換したトークンを使います。
+
+受け入れ方法は `~/.multi-platform-connect/config.json` の `accessMode` で切り替えます。
+
+- `all`（既定）: すべて許可します。相手ピアは初回接続を通知し、そのマシンを記憶します。
+- `whitelist`: ホワイトリストにあるデバイスだけを許可します。初回接続では、アクセス側と受け入れ側の両方に同じ 6 桁の確認コードが表示されます。受け入れ側で `npx mpc pair confirm <code>` を実行すると、相手がホワイトリストに入ります。
+
+```bash
+npx mpc access              # 現在のモードを表示
+npx mpc access all          # すべて許可
+npx mpc access whitelist    # ホワイトリスト方式に変更
+npx mpc whitelist           # 許可済みデバイスを表示
+npx mpc pair pending        # 未確認コードを表示
+npx mpc pair confirm 042681
+```
+
+### 3. LAN のポートを開放する
 
 各ピアからほかのピアへ、次の通信ができることを確認してください:
 
@@ -126,7 +116,7 @@ npx tsx src/cli.ts agent --port 17890 --name lab-mac
 
 システムのファイアウォールが Node.js を遮断している場合は、これらのポートへの受信を許可してください。
 
-### 5. ピアの準備完了を確認する
+### 4. ピアの準備完了を確認する
 
 ローカルマシンでヘルスチェックします:
 
@@ -137,24 +127,24 @@ curl http://127.0.0.1:17890/health
 どのマシンからでも検出済みピアを一覧できます:
 
 ```bash
-npx tsx src/cli.ts devices
+npx mpc devices
 ```
 
-ほかのデバイスが表示され、`authorized` が `true` になっていれば準備完了です。デバイスはオンラインなのに `authorized` が `false` の場合は、双方のトークンが一致していません。
+ほかのデバイスが表示され、`authorized` が `true` になっていれば準備完了です。`all` モードでは、最初の一覧取得で自動的にペアリングします。`whitelist` モードでは、先に受け入れ側で 6 桁コードを確認してください。
 
 どのマシンからでも、ほかのピアを操作できます:
 
 ```bash
-npx tsx src/cli.ts screenshot --device <device-id> --out remote.png
-npx tsx src/cli.ts exec --device <device-id> -- uname -a
+npx mpc screenshot --device <device-id> --out remote.png
+npx mpc exec --device <device-id> -- uname -a
 ```
 
-### 6. 検出できないときは手動で登録する
+### 5. 検出できないときは手動で登録する
 
 mDNS やブロードキャストが遮断されている場合は、このマシンで相手のアドレスを登録します:
 
 ```bash
-npx tsx src/cli.ts peer add 192.168.1.20:17890
+npx mpc peer add 192.168.1.20:17890
 ```
 
 環境変数 `MPC_PEERS=192.168.1.20:17890,192.168.1.21:17890` を設定することもできます。
@@ -166,7 +156,7 @@ npx tsx src/cli.ts peer add 192.168.1.20:17890
 手動で起動することもできます:
 
 ```bash
-npx tsx src/cli.ts mcp
+npx mpc mcp
 ```
 
 MCP は起動時にローカルピアを自動で動かします。そのマシンでピアがすでに動いている場合、ポートが使用中なら既存プロセスを再利用します。MCP にローカルピアを起動させたくない場合は、`MPC_NO_LOCAL_AGENT=1` を設定してください。
@@ -194,13 +184,15 @@ MCP は起動時にローカルピアを自動で動かします。そのマシ�
 ## よく使うコマンド
 
 ```bash
-npx tsx src/cli.ts mcp                      # このピアで MCP を起動
-npx tsx src/cli.ts agent                    # 対等な LAN ピアを起動
-npx tsx src/cli.ts devices                  # LAN ピアを一覧
-npx tsx src/cli.ts screenshot --device <id> # ピアの画面を取得
-npx tsx src/cli.ts exec --device <id> -- uname -a
-npx tsx src/cli.ts token                    # 共有トークンを表示
-npx tsx src/cli.ts peer add <host:port>     # ピアを手動登録
+npx mpc mcp                      # このピアで MCP を起動
+npx mpc agent                    # 対等な LAN ピアを起動
+npx mpc devices                  # LAN ピアを一覧
+npx mpc screenshot --device <id> # ピアの画面を取得
+npx mpc exec --device <id> -- uname -a
+npx mpc token                    # このピアのトークンを表示
+npx mpc peer add <host:port>     # ピアを手動登録
+npx mpc access whitelist         # ホワイトリスト方式に変更
+npx mpc pair confirm <code>      # 初回接続コードを確認
 npm test                                    # テストを実行
 npm run typecheck                           # 型チェック
 ```

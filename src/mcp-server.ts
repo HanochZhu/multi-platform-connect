@@ -138,7 +138,7 @@ export async function startMcpRuntime(): Promise<McpRuntime> {
 
 export function createMcpServer(runtime: McpRuntime): McpServer {
   const server = new McpServer({
-    name: "multi-platform-connect",
+    name: "mpc",
     version: AGENT_VERSION,
   });
 

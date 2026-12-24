@@ -46,7 +46,7 @@ function firstText(response: Record<string, unknown>): string | undefined {
 
 describe("mcp stdio", () => {
   it("lists tools and returns devices over MCP", async () => {
-    const child = spawn("npx", ["tsx", "src/cli.ts", "mcp"], {
+    const child = spawn(process.execPath, ["bin/mpc.js", "mcp"], {
       stdio: ["pipe", "pipe", "pipe"],
       env: { ...process.env, MPC_AGENT_PORT: "17992" },
     });
@@ -69,7 +69,7 @@ describe("mcp stdio", () => {
       const initialized = await waitForId(() => stdout, 1);
       const serverName = (initialized.result as { serverInfo?: { name?: string } } | undefined)
         ?.serverInfo?.name;
-      assert.equal(serverName, "multi-platform-connect");
+      assert.equal(serverName, "mpc");
 
       send(child, { jsonrpc: "2.0", method: "notifications/initialized" });
       send(child, { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} });
@@ -99,9 +99,15 @@ describe("mcp stdio", () => {
       const devices = await waitForId(() => stdout, 3, 20_000);
       const text = firstText(devices);
       assert.ok(text);
-      const payload = JSON.parse(text) as { count: number; devices: Array<{ authorized: boolean }> };
+      const payload = JSON.parse(text) as {
+        count: number;
+        devices: Array<{ authorized: boolean; source?: string }>;
+      };
       assert.ok(payload.count >= 1);
-      assert.equal(payload.devices[0]?.authorized, true);
+      assert.equal(
+        payload.devices.some((device) => device.authorized && device.source === "local"),
+        true,
+      );
     } finally {
       child.kill("SIGTERM");
     }

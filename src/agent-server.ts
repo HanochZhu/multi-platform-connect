@@ -8,15 +8,41 @@ import { getDisplayInfo } from "./display.js";
 import { performInput } from "./input.js";
 import { preferredLanAddress } from "./net.js";
 import {
+  createPendingPair,
+  isPendingFresh,
+  isPrivateAddress,
+  memoryPairingStore,
+  memoryPendingStore,
+  normalizeAddress,
+  promptFirstConnection,
+  type PairingNotifier,
+  type PairingPeer,
+  type PairingStore,
+  type PendingPairStore,
+} from "./pairing.js";
+import {
   BEACON_MAGIC,
   DEFAULT_BEACON_PORT,
   SERVICE_TYPE,
+  type AccessMode,
   type AgentOptions,
   type BeaconPayload,
   type ExecRequest,
   type InputRequest,
+  type PairPendingResult,
+  type PairRequest,
+  type PairResult,
+  type PendingPair,
 } from "./protocol.js";
 import { captureScreenshot } from "./screenshot.js";
+
+export interface StartAgentOptions extends AgentOptions {
+  pairingStore?: PairingStore;
+  pendingStore?: PendingPairStore;
+  accessMode?: AccessMode;
+  getAccessMode?: () => Promise<AccessMode> | AccessMode;
+  onFirstPair?: PairingNotifier;
+}
 
 export interface RunningAgent {
   port: number;
@@ -85,16 +111,123 @@ function closeServer(server: ReturnType<typeof createServer>): Promise<void> {
   });
 }
 
-export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
+function readPairRequest(body: unknown): PairRequest {
+  const value = body as Partial<PairRequest>;
+  const deviceId = typeof value.deviceId === "string" ? value.deviceId.trim() : "";
+  const deviceName = typeof value.deviceName === "string" ? value.deviceName.trim() : "";
+  if (!deviceId || !deviceName) {
+    throw new Error("deviceId and deviceName are required");
+  }
+  return { deviceId, deviceName };
+}
+
+function pairSuccess(options: StartAgentOptions): PairResult {
+  return {
+    ok: true,
+    token: options.token,
+    deviceId: options.deviceId,
+    deviceName: options.deviceName,
+  };
+}
+
+function pairPending(options: StartAgentOptions, code: string): PairPendingResult {
+  return {
+    ok: false,
+    pending: true,
+    error: "pairing confirmation required",
+    code,
+    deviceId: options.deviceId,
+    deviceName: options.deviceName,
+  };
+}
+
+async function resolveAccessMode(options: StartAgentOptions): Promise<AccessMode> {
+  if (options.getAccessMode) {
+    return options.getAccessMode();
+  }
+  return options.accessMode ?? "all";
+}
+
+function incomingPeer(request: PairRequest, address: string | undefined, code?: string): PairingPeer {
+  return {
+    id: request.deviceId,
+    name: request.deviceName,
+    address,
+    code,
+    role: "incoming",
+  };
+}
+
+async function pendingPairFor(
+  request: PairRequest,
+  address: string | undefined,
+  pendingStore: PendingPairStore,
+  onFirstPair: PairingNotifier,
+): Promise<PendingPair> {
+  const existing = await pendingStore.getByDevice(request.deviceId);
+  if (existing && isPendingFresh(existing)) {
+    return existing;
+  }
+  const pending = createPendingPair(request, address);
+  await pendingStore.upsert(pending);
+  await onFirstPair(incomingPeer(request, address, pending.code));
+  return pending;
+}
+
+async function handlePair(
+  req: IncomingMessage,
+  res: ServerResponse,
+  options: StartAgentOptions,
+  pairingStore: PairingStore,
+  pendingStore: PendingPairStore,
+  onFirstPair: PairingNotifier,
+): Promise<void> {
+  const remoteAddress = req.socket.remoteAddress;
+  if (!isPrivateAddress(remoteAddress)) {
+    sendJson(res, 403, { error: "pairing is limited to the local network" });
+    return;
+  }
+
+  const pairRequest = readPairRequest(await readJson(req));
+  const address = normalizeAddress(remoteAddress);
+  if (pairRequest.deviceId === options.deviceId) {
+    sendJson(res, 200, pairSuccess(options));
+    return;
+  }
+  if (await pairingStore.isPaired(pairRequest.deviceId)) {
+    sendJson(res, 200, pairSuccess(options));
+    return;
+  }
+
+  if ((await resolveAccessMode(options)) === "all") {
+    await pairingStore.remember(pairRequest.deviceId);
+    await onFirstPair(incomingPeer(pairRequest, address));
+    sendJson(res, 200, pairSuccess(options));
+    return;
+  }
+
+  const pending = await pendingPairFor(pairRequest, address, pendingStore, onFirstPair);
+  sendJson(res, 403, pairPending(options, pending.code));
+}
+
+export async function startAgent(options: StartAgentOptions): Promise<RunningAgent> {
   const host = options.host ?? "0.0.0.0";
   const advertise = options.advertise ?? true;
   const beaconPort = options.beaconPort ?? DEFAULT_BEACON_PORT;
+  const pairingStore = options.pairingStore ?? memoryPairingStore();
+  const pendingStore = options.pendingStore ?? memoryPendingStore();
+  const onFirstPair = options.onFirstPair ?? ((peer) => promptFirstConnection(peer));
 
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       if (req.method === "GET" && url.pathname === "/health") {
         sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/pair") {
+        await handlePair(req, res, options, pairingStore, pendingStore, onFirstPair);
         return;
       }
 

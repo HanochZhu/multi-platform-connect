@@ -1,5 +1,7 @@
 # multi-platform-connect
 
+简称：`mpc`
+
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
 ## 一句话安装（发给 Agent）
@@ -7,7 +9,7 @@
 把下面这句话发给 Cursor 或其他 Agent：
 
 ```text
-请安装 multi-platform-connect。仓库地址是 https://github.com/HanochZhu/multi-platform-connect 。请确认本机已安装 Node.js 20 或更高版本，克隆仓库后严格按照 `.cursor/skills/install-multi-platform-connect/SKILL.md` 完成依赖安装、MCP 配置、token 同步或生成、本机 peer 启动和设备验证。若我提供了共享 token 就使用它；否则把生成的 token 发给我。完成后告诉我安装目录、token、本机局域网地址和端口 17890。
+请安装 multi-platform-connect。仓库地址是 https://github.com/HanochZhu/multi-platform-connect 。请确认本机已安装 Node.js 20 或更高版本，克隆仓库后严格按照 `.cursor/skills/install-multi-platform-connect/SKILL.md` 完成依赖安装、MCP 配置、本机 peer 启动和设备验证。两台机器第一次连接不需要共享 token，目标机器只需给出提示。完成后告诉我安装目录、本机局域网地址和端口 17890。
 ```
 
 仓库克隆完成后，Agent 应按该 skill 执行安装。
@@ -49,42 +51,14 @@ Cursor / Agent                         Cursor / Agent
 
 ### 1. 获取代码并安装依赖
 
-把本文最前面的[一句话安装](#一句话安装发给-agent)发给 Cursor 或其他 Agent。克隆完成后，Agent 按 `.cursor/skills/install-multi-platform-connect/SKILL.md` 执行。
+把本文最前面的[一句话安装](#一句话安装发给-agent)发给 Cursor 或其他 Agent。克隆完成后，Agent 按 `.cursor/skills/install-multi-platform-connect/SKILL.md` 执行。`npm install` 之后，在仓库根目录用 `npx mpc` 运行命令。
 
-### 2. 同步共享 token
-
-节点之间用同一份 token 鉴权。第一次运行时，每台机器会在 `~/.multi-platform-connect/config.json` 生成自己的 token，所以所有机器必须改成同一份 token。
-
-在任意一台已经持有共享 token 的机器上查看：
-
-```bash
-npx tsx src/cli.ts token
-```
-
-在其他机器上任选一种方式写入同一份 token。
-
-临时生效（当前终端）：
-
-```bash
-# macOS / Linux
-export MPC_TOKEN='粘贴共享 token'
-```
-
-```powershell
-# Windows PowerShell
-$env:MPC_TOKEN = "粘贴共享 token"
-```
-
-长期生效：编辑 `~/.multi-platform-connect/config.json`，把 `token` 改成共享值。Windows 路径是 `%USERPROFILE%\.multi-platform-connect\config.json`。
-
-也可以先在机器上跑一次任意命令生成配置文件，再改其中的 `token`。
-
-### 3. 启动节点
+### 2. 启动节点
 
 保持这个进程运行，其他节点才能连上这台设备，这台设备也才能控制其他设备：
 
 ```bash
-npx tsx src/cli.ts agent
+npx mpc agent
 ```
 
 或：
@@ -97,16 +71,16 @@ npm run agent
 
 ```text
 peer listening on 192.168.1.20:17890 (hostname); can control others and be controlled
-token: ...
 lan: http://192.168.1.20:17890
 This peer can control other devices and can be controlled by them.
+The first connection from another LAN peer is allowed after a prompt; no shared token is required.
 Keep this process running so other peers can reach this device.
 ```
 
 常用参数：
 
 ```bash
-npx tsx src/cli.ts agent --port 17890 --name lab-mac
+npx mpc agent --port 17890 --name lab-mac
 ```
 
 | 参数 / 环境变量 | 作用 |
@@ -114,9 +88,25 @@ npx tsx src/cli.ts agent --port 17890 --name lab-mac
 | `--port` / `MPC_AGENT_PORT` | 节点 HTTP 端口，默认 `17890` |
 | `--name` / `MPC_DEVICE_NAME` | 对外展示的设备名 |
 | `--host` | 监听地址，默认 `0.0.0.0` |
-| `MPC_TOKEN` | 覆盖共享 token |
+| `MPC_TOKEN` | 覆盖本机 token |
 
-### 4. 放行局域网端口
+两台机器第一次连接时，不需要手动同步 token。之后的请求使用首次连接时交换的 token。
+
+接入方式由 `~/.multi-platform-connect/config.json` 里的 `accessMode` 控制：
+
+- `all`（默认）：允许全部接入。目标节点提示有新设备接入，然后记住这台设备。
+- `whitelist`：只允许白名单中的设备接入。第一次连接时，访问端和被访问端都会显示同一个 6 位验证码。在被访问端执行 `npx mpc pair confirm <code>` 确认后，对方才会加入白名单。
+
+```bash
+npx mpc access              # 查看当前模式
+npx mpc access all          # 允许全部接入
+npx mpc access whitelist    # 改为白名单接入
+npx mpc whitelist           # 查看白名单设备
+npx mpc pair pending        # 查看待确认验证码
+npx mpc pair confirm 042681
+```
+
+### 3. 放行局域网端口
 
 确保每个节点都能访问其他节点的：
 
@@ -126,7 +116,7 @@ npx tsx src/cli.ts agent --port 17890 --name lab-mac
 
 如果系统防火墙拦截 Node.js，请允许入站访问上述端口。
 
-### 5. 确认节点已就绪
+### 4. 确认节点已就绪
 
 在本机检查健康状态：
 
@@ -137,24 +127,24 @@ curl http://127.0.0.1:17890/health
 在任意一台机器上列出已发现节点：
 
 ```bash
-npx tsx src/cli.ts devices
+npx mpc devices
 ```
 
-返回结果里应能看到其他设备，且 `authorized` 为 `true`。若设备在线但 `authorized` 为 `false`，说明两边 token 不一致。
+返回结果里应能看到其他设备，且 `authorized` 为 `true`。`all` 模式下，第一次成功列出设备时会自动完成配对。`whitelist` 模式下，需要先在被访问端确认 6 位验证码。
 
 任意一台机器也可以直接操作其他节点：
 
 ```bash
-npx tsx src/cli.ts screenshot --device <device-id> --out remote.png
-npx tsx src/cli.ts exec --device <device-id> -- uname -a
+npx mpc screenshot --device <device-id> --out remote.png
+npx mpc exec --device <device-id> -- uname -a
 ```
 
-### 6. 发现失败时手动登记
+### 5. 发现失败时手动登记
 
 mDNS 或广播被网络隔离时，在本机登记对方地址：
 
 ```bash
-npx tsx src/cli.ts peer add 192.168.1.20:17890
+npx mpc peer add 192.168.1.20:17890
 ```
 
 也可以设置环境变量 `MPC_PEERS=192.168.1.20:17890,192.168.1.21:17890`。
@@ -166,7 +156,7 @@ npx tsx src/cli.ts peer add 192.168.1.20:17890
 也可以手动启动：
 
 ```bash
-npx tsx src/cli.ts mcp
+npx mpc mcp
 ```
 
 MCP 启动时会自动运行本机节点。若本机已经单独启动了节点，端口占用时会复用现有进程。若希望 MCP 不拉起本机节点，设置 `MPC_NO_LOCAL_AGENT=1`。
@@ -194,13 +184,15 @@ MCP 启动时会自动运行本机节点。若本机已经单独启动了节点�
 ## 常用命令
 
 ```bash
-npx tsx src/cli.ts mcp                      # 在本节点启动 MCP
-npx tsx src/cli.ts agent                    # 启动平权局域网节点
-npx tsx src/cli.ts devices                  # 列出局域网节点
-npx tsx src/cli.ts screenshot --device <id> # 截取某个节点屏幕
-npx tsx src/cli.ts exec --device <id> -- uname -a
-npx tsx src/cli.ts token                    # 打印共享 token
-npx tsx src/cli.ts peer add <host:port>     # 手动登记节点
+npx mpc mcp                      # 在本节点启动 MCP
+npx mpc agent                    # 启动平权局域网节点
+npx mpc devices                  # 列出局域网节点
+npx mpc screenshot --device <id> # 截取某个节点屏幕
+npx mpc exec --device <id> -- uname -a
+npx mpc token                    # 打印本机 token
+npx mpc peer add <host:port>     # 手动登记节点
+npx mpc access whitelist         # 改为白名单接入
+npx mpc pair confirm <code>      # 确认首次连接验证码
 npm test                                    # 运行测试
 npm run typecheck                           # 类型检查
 ```

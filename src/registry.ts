@@ -1,6 +1,7 @@
-import { AgentClient } from "./client.js";
+import { AgentClient, PairingPendingError } from "./client.js";
 import type { DeviceDiscovery, DiscoveredEndpoint } from "./discovery.js";
-import type { DeviceCapabilities, DeviceRecord } from "./protocol.js";
+import type { PairingNotifier } from "./pairing.js";
+import type { DeviceCapabilities, DeviceInfo, DeviceRecord } from "./protocol.js";
 
 const UNAVAILABLE_CAPABILITIES: DeviceCapabilities = {
   screenshot: false,
@@ -9,6 +10,15 @@ const UNAVAILABLE_CAPABILITIES: DeviceCapabilities = {
   computerUse: false,
   control: false,
 };
+
+export interface RegistryAuth {
+  token: string;
+  deviceId: string;
+  deviceName: string;
+  peerTokens?: Record<string, string>;
+  savePeerToken?: (deviceId: string, token: string) => Promise<void> | void;
+  onPairingCode?: PairingNotifier;
+}
 
 function fallbackRecord(
   endpoint: DiscoveredEndpoint,
@@ -63,11 +73,15 @@ function isUnauthorizedError(message: string): boolean {
 export class DeviceRegistry {
   private selectedId?: string;
   private devices = new Map<string, DeviceRecord>();
+  private readonly peerTokens: Record<string, string>;
+  private readonly shownPairingCodes = new Map<string, string>();
 
   constructor(
     private readonly discovery: DeviceDiscovery,
-    private readonly token: string,
-  ) {}
+    private readonly auth: RegistryAuth,
+  ) {
+    this.peerTokens = { ...(auth.peerTokens ?? {}) };
+  }
 
   getSelectedId(): string | undefined {
     return this.selectedId;
@@ -91,7 +105,7 @@ export class DeviceRegistry {
     }
     if (!device.authorized) {
       throw new Error(
-        `Device "${device.name}" is reachable but rejected the token. Start its agent with the same MPC token.`,
+        `Device "${device.name}" is reachable but the first connection did not complete.`,
       );
     }
     this.selectedId = device.id;
@@ -124,7 +138,7 @@ export class DeviceRegistry {
   }
 
   clientFor(device: DeviceRecord): AgentClient {
-    return new AgentClient(device.host, device.port, this.token);
+    return this.createClient(device.host, device.port, device.id);
   }
 
   async refresh(): Promise<DeviceRecord[]> {
@@ -151,8 +165,24 @@ export class DeviceRegistry {
     return this.list();
   }
 
+  private tokenFor(deviceId?: string): string {
+    return (deviceId && this.peerTokens[deviceId]) || this.auth.token;
+  }
+
+  private createClient(host: string, port: number, deviceId?: string): AgentClient {
+    return new AgentClient(host, port, this.tokenFor(deviceId), {
+      deviceId: this.auth.deviceId,
+      deviceName: this.auth.deviceName,
+    });
+  }
+
+  private async rememberPeerToken(deviceId: string, token: string): Promise<void> {
+    this.peerTokens[deviceId] = token;
+    await this.auth.savePeerToken?.(deviceId, token);
+  }
+
   private async probe(endpoint: DiscoveredEndpoint): Promise<DeviceRecord | undefined> {
-    const client = new AgentClient(endpoint.host, endpoint.port, this.token);
+    const client = this.createClient(endpoint.host, endpoint.port, endpoint.id);
     const now = new Date().toISOString();
     const healthy = await client.health();
     if (!healthy) {
@@ -163,7 +193,7 @@ export class DeviceRegistry {
     }
 
     try {
-      const info = await client.info();
+      const info = await this.readInfo(client, endpoint);
       return {
         ...info,
         host: endpoint.host,
@@ -182,6 +212,47 @@ export class DeviceRegistry {
         false,
         isUnauthorizedError(message) ? "unauthorized" : message,
       );
+    }
+  }
+
+  private async announcePairingCode(pending: PairingPendingError, address: string): Promise<void> {
+    if (this.shownPairingCodes.get(pending.deviceId) === pending.code) {
+      return;
+    }
+    this.shownPairingCodes.set(pending.deviceId, pending.code);
+    await this.auth.onPairingCode?.({
+      id: pending.deviceId,
+      name: pending.deviceName,
+      address,
+      code: pending.code,
+      role: "outgoing",
+    });
+  }
+
+  private async readInfo(client: AgentClient, endpoint: DiscoveredEndpoint): Promise<DeviceInfo> {
+    try {
+      return await client.info();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!isUnauthorizedError(message)) {
+        throw error;
+      }
+    }
+
+    try {
+      const paired = await client.pair();
+      await this.rememberPeerToken(paired.deviceId, paired.token);
+      if (endpoint.id && endpoint.id !== paired.deviceId) {
+        await this.rememberPeerToken(endpoint.id, paired.token);
+      }
+      this.shownPairingCodes.delete(paired.deviceId);
+      return await client.info();
+    } catch (error) {
+      if (!(error instanceof PairingPendingError)) {
+        throw error;
+      }
+      await this.announcePairingCode(error, endpoint.host);
+      throw new Error(`pairing code ${error.code}`);
     }
   }
 }
