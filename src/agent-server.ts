@@ -26,7 +26,6 @@ import {
 import { performInput } from "./input.js";
 import { JobStore } from "./jobs.js";
 import { preferredLanAddress } from "./net.js";
-import { killProcess, listProcesses } from "./processes.js";
 import {
   createPendingPair,
   isPendingFresh,
@@ -40,6 +39,7 @@ import {
   type PairingStore,
   type PendingPairStore,
 } from "./pairing.js";
+import { killProcess, listProcesses } from "./processes.js";
 import {
   BEACON_MAGIC,
   DEFAULT_BEACON_PORT,
@@ -143,15 +143,154 @@ function readFileEncoding(url: URL): FileReadRequest["encoding"] {
   return undefined;
 }
 
-function matchJobPath(pathname: string): { jobId: string; action?: string } | undefined {
+function matchJobPath(
+  pathname: string,
+): { jobId: string; action?: "logs" | "stop" | "wait" } | undefined {
   const match = pathname.match(/^\/v1\/jobs\/([^/]+)(?:\/(logs|stop|wait))?$/);
   if (!match?.[1]) {
     return undefined;
   }
   return {
     jobId: decodeURIComponent(match[1]),
-    action: match[2],
+    action: match[2] as "logs" | "stop" | "wait" | undefined,
   };
+}
+
+async function handleJobRoutes(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  jobs: JobStore,
+  sessions: ControlSessionStore,
+): Promise<boolean> {
+  if (req.method === "POST" && url.pathname === "/v1/jobs") {
+    const body = (await readJson(req)) as StartJobRequest;
+    const sessionId = requireSession(sessions, req, body, url);
+    sendJson(res, 200, await jobs.start(body, sessionId));
+    return true;
+  }
+
+  if (req.method === "GET" && url.pathname === "/v1/jobs") {
+    requireSession(sessions, req, undefined, url);
+    sendJson(res, 200, jobs.list());
+    return true;
+  }
+
+  const jobPath = matchJobPath(url.pathname);
+  if (!jobPath) {
+    return false;
+  }
+
+  requireSession(sessions, req, undefined, url);
+  if (req.method === "GET" && !jobPath.action) {
+    sendJson(res, 200, jobs.get(jobPath.jobId));
+    return true;
+  }
+  if (req.method === "GET" && jobPath.action === "logs") {
+    const logsRequest: JobLogsRequest = {
+      stream: queryValue(url, "stream") as JobLogsRequest["stream"],
+      offset: queryInt(url, "offset"),
+      limit: queryInt(url, "limit"),
+      tailBytes: queryInt(url, "tailBytes"),
+    };
+    sendJson(res, 200, await jobs.logs(jobPath.jobId, logsRequest));
+    return true;
+  }
+  if (req.method === "POST" && jobPath.action === "wait") {
+    const body = (await readJson(req)) as WaitJobRequest;
+    sendJson(res, 200, await jobs.wait(jobPath.jobId, body.timeoutMs));
+    return true;
+  }
+  if (req.method === "POST" && jobPath.action === "stop") {
+    sendJson(res, 200, await jobs.stop(jobPath.jobId));
+    return true;
+  }
+  return false;
+}
+
+async function handleFileRoutes(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  sessions: ControlSessionStore,
+): Promise<boolean> {
+  if (req.method === "GET" && url.pathname === "/v1/files/stat") {
+    requireSession(sessions, req, undefined, url);
+    sendJson(res, 200, await statPath(requireQuery(url, "path")));
+    return true;
+  }
+
+  if (req.method === "GET" && url.pathname === "/v1/files/list") {
+    requireSession(sessions, req, undefined, url);
+    sendJson(res, 200, await listDirectory(requireQuery(url, "path")));
+    return true;
+  }
+
+  if (req.method === "GET" && url.pathname === "/v1/files/read") {
+    requireSession(sessions, req, undefined, url);
+    const request: FileReadRequest = {
+      path: requireQuery(url, "path"),
+      offset: queryInt(url, "offset"),
+      limit: queryInt(url, "limit"),
+      encoding: readFileEncoding(url),
+    };
+    sendJson(res, 200, await readFileChunk(request));
+    return true;
+  }
+
+  if (req.method === "POST" && url.pathname === "/v1/files/mkdir") {
+    const body = (await readJson(req)) as FileMkdirRequest;
+    requireSession(sessions, req, body, url);
+    sendJson(res, 200, await makeDirectory(body.path));
+    return true;
+  }
+
+  if (req.method === "PUT" && url.pathname === "/v1/files/upload") {
+    requireSession(sessions, req, undefined, url);
+    const uploaded = await writeUploadedFile(
+      requireQuery(url, "path"),
+      await readBody(req, MAX_FILE_TRANSFER_BYTES),
+    );
+    sendJson(res, 200, uploaded);
+    return true;
+  }
+
+  if (req.method === "GET" && url.pathname === "/v1/files/download") {
+    requireSession(sessions, req, undefined, url);
+    const download = await openDownload(requireQuery(url, "path"));
+    res.writeHead(200, {
+      "content-type": "application/octet-stream",
+      "content-length": download.stat.size,
+      "x-mpc-path": encodeURIComponent(download.stat.path),
+      "x-mpc-mtime": download.stat.mtime,
+    });
+    await pipeline(download.stream, res);
+    return true;
+  }
+
+  return false;
+}
+
+async function handleProcessRoutes(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  sessions: ControlSessionStore,
+): Promise<boolean> {
+  if (req.method === "GET" && url.pathname === "/v1/processes") {
+    requireSession(sessions, req, undefined, url);
+    sendJson(res, 200, { processes: await listProcesses(queryValue(url, "query")) });
+    return true;
+  }
+
+  if (req.method === "POST" && url.pathname === "/v1/processes/kill") {
+    const body = (await readJson(req)) as KillProcessRequest;
+    requireSession(sessions, req, body, url);
+    sendJson(res, 200, await killProcess(body));
+    return true;
+  }
+
+  return false;
 }
 
 function startBeacon(beaconPort: number, payload: BeaconPayload): Socket {
@@ -425,111 +564,13 @@ export async function startAgent(options: StartAgentOptions): Promise<RunningAge
         return;
       }
 
-      if (req.method === "POST" && url.pathname === "/v1/jobs") {
-        const body = (await readJson(req)) as StartJobRequest;
-        const sessionId = requireSession(sessions, req, body, url);
-        sendJson(res, 200, await jobs.start(body, sessionId));
+      if (await handleJobRoutes(req, res, url, jobs, sessions)) {
         return;
       }
-
-      if (req.method === "GET" && url.pathname === "/v1/jobs") {
-        requireSession(sessions, req, undefined, url);
-        sendJson(res, 200, jobs.list());
+      if (await handleFileRoutes(req, res, url, sessions)) {
         return;
       }
-
-      const jobPath = matchJobPath(url.pathname);
-      if (jobPath) {
-        requireSession(sessions, req, undefined, url);
-        if (req.method === "GET" && !jobPath.action) {
-          sendJson(res, 200, jobs.get(jobPath.jobId));
-          return;
-        }
-        if (req.method === "GET" && jobPath.action === "logs") {
-          const logsRequest: JobLogsRequest = {
-            stream: queryValue(url, "stream") as JobLogsRequest["stream"],
-            offset: queryInt(url, "offset"),
-            limit: queryInt(url, "limit"),
-            tailBytes: queryInt(url, "tailBytes"),
-          };
-          sendJson(res, 200, await jobs.logs(jobPath.jobId, logsRequest));
-          return;
-        }
-        if (req.method === "POST" && jobPath.action === "wait") {
-          const body = (await readJson(req)) as WaitJobRequest;
-          sendJson(res, 200, await jobs.wait(jobPath.jobId, body.timeoutMs));
-          return;
-        }
-        if (req.method === "POST" && jobPath.action === "stop") {
-          sendJson(res, 200, await jobs.stop(jobPath.jobId));
-          return;
-        }
-      }
-
-      if (req.method === "GET" && url.pathname === "/v1/files/stat") {
-        requireSession(sessions, req, undefined, url);
-        sendJson(res, 200, await statPath(requireQuery(url, "path")));
-        return;
-      }
-
-      if (req.method === "GET" && url.pathname === "/v1/files/list") {
-        requireSession(sessions, req, undefined, url);
-        sendJson(res, 200, await listDirectory(requireQuery(url, "path")));
-        return;
-      }
-
-      if (req.method === "GET" && url.pathname === "/v1/files/read") {
-        requireSession(sessions, req, undefined, url);
-        const request: FileReadRequest = {
-          path: requireQuery(url, "path"),
-          offset: queryInt(url, "offset"),
-          limit: queryInt(url, "limit"),
-          encoding: readFileEncoding(url),
-        };
-        sendJson(res, 200, await readFileChunk(request));
-        return;
-      }
-
-      if (req.method === "POST" && url.pathname === "/v1/files/mkdir") {
-        const body = (await readJson(req)) as FileMkdirRequest;
-        requireSession(sessions, req, body, url);
-        sendJson(res, 200, await makeDirectory(body.path));
-        return;
-      }
-
-      if (req.method === "PUT" && url.pathname === "/v1/files/upload") {
-        requireSession(sessions, req, undefined, url);
-        const uploaded = await writeUploadedFile(
-          requireQuery(url, "path"),
-          await readBody(req, MAX_FILE_TRANSFER_BYTES),
-        );
-        sendJson(res, 200, uploaded);
-        return;
-      }
-
-      if (req.method === "GET" && url.pathname === "/v1/files/download") {
-        requireSession(sessions, req, undefined, url);
-        const download = await openDownload(requireQuery(url, "path"));
-        res.writeHead(200, {
-          "content-type": "application/octet-stream",
-          "content-length": download.stat.size,
-          "x-mpc-path": encodeURIComponent(download.stat.path),
-          "x-mpc-mtime": download.stat.mtime,
-        });
-        await pipeline(download.stream, res);
-        return;
-      }
-
-      if (req.method === "GET" && url.pathname === "/v1/processes") {
-        requireSession(sessions, req, undefined, url);
-        sendJson(res, 200, { processes: await listProcesses(queryValue(url, "query")) });
-        return;
-      }
-
-      if (req.method === "POST" && url.pathname === "/v1/processes/kill") {
-        const body = (await readJson(req)) as KillProcessRequest;
-        requireSession(sessions, req, body, url);
-        sendJson(res, 200, await killProcess(body));
+      if (await handleProcessRoutes(req, res, url, sessions)) {
         return;
       }
 

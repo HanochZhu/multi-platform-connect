@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { JobStore } from "../src/jobs.js";
 
 async function withStore(run: (store: JobStore) => Promise<void>): Promise<void> {
@@ -14,6 +15,23 @@ async function withStore(run: (store: JobStore) => Promise<void>): Promise<void>
     await store.close();
     await rm(dir, { recursive: true, force: true });
   }
+}
+
+async function waitForLog(
+  store: JobStore,
+  jobId: string,
+  needle: string,
+  timeoutMs = 3_000,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const logs = await store.logs(jobId, { stream: "stdout" });
+    if (logs.text.includes(needle)) {
+      return true;
+    }
+    await delay(40);
+  }
+  return false;
 }
 
 describe("background jobs", () => {
@@ -29,18 +47,7 @@ describe("background jobs", () => {
       });
       assert.equal(job.status, "running");
       assert.ok(job.pid);
-
-      let sawStart = false;
-      const deadline = Date.now() + 3_000;
-      while (Date.now() < deadline) {
-        const logs = await store.logs(job.jobId, { stream: "stdout" });
-        if (logs.text.includes("start")) {
-          sawStart = true;
-          break;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 40));
-      }
-      assert.equal(sawStart, true);
+      assert.equal(await waitForLog(store, job.jobId, "start"), true);
 
       const finished = await store.wait(job.jobId, 5_000);
       assert.equal(finished.status, "exited");
@@ -59,10 +66,7 @@ describe("background jobs", () => {
     await withStore(async (store) => {
       const job = await store.start({
         command: process.execPath,
-        args: [
-          "-e",
-          "process.stdout.write('HEAD-' + 'x'.repeat(600000) + '-TAIL-MARKER');",
-        ],
+        args: ["-e", "process.stdout.write('HEAD-' + 'x'.repeat(600000) + '-TAIL-MARKER');"],
         shell: false,
       });
       const finished = await store.wait(job.jobId, 5_000);

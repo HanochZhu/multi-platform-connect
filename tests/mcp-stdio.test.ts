@@ -160,10 +160,11 @@ describe("mcp stdio", () => {
         args: ["-e", "process.stdout.write('session-a')"],
         shell: false,
       });
-      const firstResult = parseToolJson<{
+      type CommandPayload = {
         sessionId?: string;
         result?: { stdout?: string };
-      }>(firstCommand);
+      };
+      const firstResult = parseToolJson<CommandPayload>(firstCommand);
       assert.equal(firstResult.sessionId, firstSession.sessionId);
       assert.equal(firstResult.result?.stdout, "session-a");
 
@@ -173,10 +174,7 @@ describe("mcp stdio", () => {
         args: ["-e", "process.stdout.write('session-b')"],
         shell: false,
       });
-      const secondResult = parseToolJson<{
-        sessionId?: string;
-        result?: { stdout?: string };
-      }>(secondCommand);
+      const secondResult = parseToolJson<CommandPayload>(secondCommand);
       assert.equal(secondResult.sessionId, firstSession.sessionId);
       assert.equal(secondResult.result?.stdout, "session-b");
 

@@ -80,6 +80,26 @@ function withQuery(pathname: string, query?: Record<string, string | number | un
   return encoded ? `${pathname}?${encoded}` : pathname;
 }
 
+function jobPath(jobId: string, action?: "logs" | "wait" | "stop"): string {
+  const encoded = `/v1/jobs/${encodeURIComponent(jobId)}`;
+  return action ? `${encoded}/${action}` : encoded;
+}
+
+function requestBody(options: RequestOptions): BodyInit | undefined {
+  if (options.rawBody) {
+    return new Uint8Array(options.rawBody);
+  }
+  if (options.body) {
+    return JSON.stringify(options.body);
+  }
+  return undefined;
+}
+
+async function readErrorMessage(response: Response): Promise<string> {
+  const payload = (await response.json()) as { error?: string };
+  return payload.error || `HTTP ${response.status}`;
+}
+
 export class AgentClient {
   constructor(
     private readonly host: string,
@@ -182,31 +202,18 @@ export class AgentClient {
   }
 
   async startJob(request: StartJobRequest, sessionId?: string, timeoutMs = 10_000): Promise<JobRecord> {
-    return this.json<JobRecord>("/v1/jobs", {
+    return this.sessionJson<JobRecord>("/v1/jobs", sessionId, timeoutMs, {
       method: "POST",
-      timeoutMs,
-      auth: true,
-      sessionId,
       body: request,
     });
   }
 
   async listJobs(sessionId?: string, timeoutMs = 5_000): Promise<JobListResult> {
-    return this.json<JobListResult>("/v1/jobs", {
-      method: "GET",
-      timeoutMs,
-      auth: true,
-      sessionId,
-    });
+    return this.sessionJson<JobListResult>("/v1/jobs", sessionId, timeoutMs);
   }
 
   async getJob(jobId: string, sessionId?: string, timeoutMs = 5_000): Promise<JobRecord> {
-    return this.json<JobRecord>(`/v1/jobs/${encodeURIComponent(jobId)}`, {
-      method: "GET",
-      timeoutMs,
-      auth: true,
-      sessionId,
-    });
+    return this.sessionJson<JobRecord>(jobPath(jobId), sessionId, timeoutMs);
   }
 
   async jobLogs(
@@ -215,11 +222,7 @@ export class AgentClient {
     sessionId?: string,
     timeoutMs = 10_000,
   ): Promise<JobLogsResult> {
-    return this.json<JobLogsResult>(`/v1/jobs/${encodeURIComponent(jobId)}/logs`, {
-      method: "GET",
-      timeoutMs,
-      auth: true,
-      sessionId,
+    return this.sessionJson<JobLogsResult>(jobPath(jobId, "logs"), sessionId, timeoutMs, {
       query: {
         stream: request.stream,
         offset: request.offset,
@@ -229,46 +232,28 @@ export class AgentClient {
     });
   }
 
-  async waitJob(
-    jobId: string,
-    timeoutMs = 30_000,
-    sessionId?: string,
-  ): Promise<JobRecord> {
-    return this.json<JobRecord>(`/v1/jobs/${encodeURIComponent(jobId)}/wait`, {
+  async waitJob(jobId: string, timeoutMs = 30_000, sessionId?: string): Promise<JobRecord> {
+    return this.sessionJson<JobRecord>(jobPath(jobId, "wait"), sessionId, timeoutMs + 5_000, {
       method: "POST",
-      timeoutMs: timeoutMs + 5_000,
-      auth: true,
-      sessionId,
       body: { timeoutMs },
     });
   }
 
   async stopJob(jobId: string, sessionId?: string, timeoutMs = 10_000): Promise<JobRecord> {
-    return this.json<JobRecord>(`/v1/jobs/${encodeURIComponent(jobId)}/stop`, {
+    return this.sessionJson<JobRecord>(jobPath(jobId, "stop"), sessionId, timeoutMs, {
       method: "POST",
-      timeoutMs,
-      auth: true,
-      sessionId,
       body: {},
     });
   }
 
   async statFile(targetPath: string, sessionId?: string, timeoutMs = 5_000): Promise<FileStatResult> {
-    return this.json<FileStatResult>("/v1/files/stat", {
-      method: "GET",
-      timeoutMs,
-      auth: true,
-      sessionId,
+    return this.sessionJson<FileStatResult>("/v1/files/stat", sessionId, timeoutMs, {
       query: { path: targetPath },
     });
   }
 
   async listDir(targetPath: string, sessionId?: string, timeoutMs = 10_000): Promise<FileListResult> {
-    return this.json<FileListResult>("/v1/files/list", {
-      method: "GET",
-      timeoutMs,
-      auth: true,
-      sessionId,
+    return this.sessionJson<FileListResult>("/v1/files/list", sessionId, timeoutMs, {
       query: { path: targetPath },
     });
   }
@@ -278,11 +263,7 @@ export class AgentClient {
     sessionId?: string,
     timeoutMs = 10_000,
   ): Promise<FileReadResult> {
-    return this.json<FileReadResult>("/v1/files/read", {
-      method: "GET",
-      timeoutMs,
-      auth: true,
-      sessionId,
+    return this.sessionJson<FileReadResult>("/v1/files/read", sessionId, timeoutMs, {
       query: {
         path: request.path,
         offset: request.offset,
@@ -293,11 +274,8 @@ export class AgentClient {
   }
 
   async mkdirRemote(targetPath: string, sessionId?: string, timeoutMs = 5_000): Promise<FileStatResult> {
-    return this.json<FileStatResult>("/v1/files/mkdir", {
+    return this.sessionJson<FileStatResult>("/v1/files/mkdir", sessionId, timeoutMs, {
       method: "POST",
-      timeoutMs,
-      auth: true,
-      sessionId,
       body: { path: targetPath },
     });
   }
@@ -308,14 +286,10 @@ export class AgentClient {
     sessionId?: string,
     timeoutMs = 120_000,
   ): Promise<FileStatResult> {
-    const data = await readFile(localPath);
-    return this.json<FileStatResult>("/v1/files/upload", {
+    return this.sessionJson<FileStatResult>("/v1/files/upload", sessionId, timeoutMs, {
       method: "PUT",
-      timeoutMs,
-      auth: true,
-      sessionId,
       query: { path: remotePath },
-      rawBody: data,
+      rawBody: await readFile(localPath),
     });
   }
 
@@ -333,14 +307,14 @@ export class AgentClient {
       query: { path: remotePath },
     });
     if (!response.ok) {
-      const payload = (await response.json()) as { error?: string };
-      throw new Error(payload.error || `HTTP ${response.status}`);
+      throw new Error(await readErrorMessage(response));
     }
     const data = Buffer.from(await response.arrayBuffer());
-    await mkdir(path.dirname(path.resolve(localPath)), { recursive: true });
+    const resolved = path.resolve(localPath);
+    await mkdir(path.dirname(resolved), { recursive: true });
     await writeFile(localPath, data);
     return {
-      path: path.resolve(localPath),
+      path: resolved,
       name: path.basename(localPath),
       type: "file",
       size: data.byteLength,
@@ -353,11 +327,7 @@ export class AgentClient {
     sessionId?: string,
     timeoutMs = 10_000,
   ): Promise<ProcessListResult> {
-    return this.json<ProcessListResult>("/v1/processes", {
-      method: "GET",
-      timeoutMs,
-      auth: true,
-      sessionId,
+    return this.sessionJson<ProcessListResult>("/v1/processes", sessionId, timeoutMs, {
       query: { query },
     });
   }
@@ -367,11 +337,8 @@ export class AgentClient {
     sessionId?: string,
     timeoutMs = 10_000,
   ): Promise<KillProcessResult> {
-    return this.json<KillProcessResult>("/v1/processes/kill", {
+    return this.sessionJson<KillProcessResult>("/v1/processes/kill", sessionId, timeoutMs, {
       method: "POST",
-      timeoutMs,
-      auth: true,
-      sessionId,
       body: request,
     });
   }
@@ -399,6 +366,21 @@ export class AgentClient {
     });
   }
 
+  private sessionJson<T>(
+    pathname: string,
+    sessionId: string | undefined,
+    timeoutMs: number,
+    options: Partial<RequestOptions> = {},
+  ): Promise<T> {
+    return this.json<T>(pathname, {
+      method: "GET",
+      timeoutMs,
+      auth: true,
+      sessionId,
+      ...options,
+    });
+  }
+
   private async json<T>(pathname: string, options: RequestOptions): Promise<T> {
     const response = await this.request(pathname, options);
     const payload = (await response.json()) as T & { error?: string };
@@ -420,11 +402,7 @@ export class AgentClient {
           ...(options.rawBody ? { "content-type": "application/octet-stream" } : {}),
           ...(options.sessionId ? { [CONTROL_SESSION_HEADER]: options.sessionId } : {}),
         },
-        body: options.rawBody
-          ? new Uint8Array(options.rawBody)
-          : options.body
-            ? JSON.stringify(options.body)
-            : undefined,
+        body: requestBody(options),
         signal: controller.signal,
       });
     } finally {

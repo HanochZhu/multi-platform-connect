@@ -18,11 +18,11 @@ export interface AppConfig {
 
 const CONFIG_DIR = path.join(os.homedir(), ".multi-platform-connect");
 const CONFIG_PATH = path.join(CONFIG_DIR, "config.json");
+const PAIRING_CODE_PATTERN = /^\d{6}$/;
 
 export function dataDir(): string {
   return process.env.MPC_DATA_DIR?.trim() || CONFIG_DIR;
 }
-const PAIRING_CODE_PATTERN = /^\d{6}$/;
 
 function emptyConfig(): AppConfig {
   return {

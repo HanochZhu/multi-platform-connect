@@ -146,6 +146,31 @@ async function withSessionTool<T>(
   return withToolErrors(async () => run(await resolveSessionDevice(runtime, sessionId)));
 }
 
+function sessionResult<T extends object>(
+  sessionId: string,
+  device: DeviceRecord,
+  payload: T,
+): ReturnType<typeof textResult> {
+  return textResult({
+    sessionId,
+    device: summarize(device),
+    ...payload,
+  });
+}
+
+const commandFields = {
+  command: z.string().describe("Command or shell string to run"),
+  args: z
+    .array(z.string())
+    .optional()
+    .describe("Argument list. When provided, the command is executed without a shell unless shell=true"),
+  cwd: z.string().optional().describe("Working directory on the target device"),
+  env: z.record(z.string(), z.string()).optional().describe("Extra environment variables"),
+  shell: z.boolean().optional().describe("Force shell execution"),
+};
+
+const jobIdSchema = z.string().describe("jobId returned by start_command");
+
 async function createControl(
   runtime: McpRuntime,
   deviceId: string | undefined,
@@ -378,15 +403,8 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
         "Run a command on the device bound to sessionId and return the invoked command parameters plus stdout, stderr, exit code, and duration.",
       inputSchema: z.object({
         sessionId: sessionIdSchema,
-        command: z.string().describe("Command or shell string to run"),
-        args: z
-          .array(z.string())
-          .optional()
-          .describe("Argument list. When provided, the command is executed without a shell unless shell=true"),
-        cwd: z.string().optional().describe("Working directory on the target device"),
+        ...commandFields,
         timeoutMs: z.number().int().positive().optional().describe("Timeout in milliseconds, default 60000"),
-        env: z.record(z.string(), z.string()).optional().describe("Extra environment variables"),
-        shell: z.boolean().optional().describe("Force shell execution"),
       }),
     },
     async ({ sessionId, command, args, cwd, timeoutMs, env, shell }) =>
@@ -427,20 +445,13 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
         "Start a long-running command on the device bound to sessionId and return immediately with a jobId. Use get_job, job_logs, wait_job, and stop_job to follow it. Unlike run_command, this does not kill the process after 60 seconds.",
       inputSchema: z.object({
         sessionId: sessionIdSchema,
-        command: z.string().describe("Command or shell string to run"),
-        args: z
-          .array(z.string())
-          .optional()
-          .describe("Argument list. When provided, the command is executed without a shell unless shell=true"),
-        cwd: z.string().optional().describe("Working directory on the target device"),
+        ...commandFields,
         timeoutMs: z
           .number()
           .int()
           .positive()
           .optional()
           .describe("Optional timeout in milliseconds. Omit to let the job run until it exits or is stopped."),
-        env: z.record(z.string(), z.string()).optional().describe("Extra environment variables"),
-        shell: z.boolean().optional().describe("Force shell execution"),
       }),
     },
     async ({ sessionId, command, args, cwd, timeoutMs, env, shell }) =>
@@ -449,7 +460,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
           { command, args, cwd, timeoutMs, env, shell },
           sessionId,
         );
-        return textResult({ sessionId, device: summarize(device), job });
+        return sessionResult(sessionId, device, { job });
       }),
   );
 
@@ -461,14 +472,14 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
         "Return status, pid, and exit code for a background job started with start_command.",
       inputSchema: z.object({
         sessionId: sessionIdSchema,
-        jobId: z.string().describe("jobId returned by start_command"),
+        jobId: jobIdSchema,
       }),
       annotations: { readOnlyHint: true },
     },
     async ({ sessionId, jobId }) =>
       withSessionTool(runtime, sessionId, async (device) => {
         const job = await runtime.registry.clientFor(device).getJob(jobId, sessionId);
-        return textResult({ sessionId, device: summarize(device), job });
+        return sessionResult(sessionId, device, { job });
       }),
   );
 
@@ -485,7 +496,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     async ({ sessionId }) =>
       withSessionTool(runtime, sessionId, async (device) => {
         const result = await runtime.registry.clientFor(device).listJobs(sessionId);
-        return textResult({ sessionId, device: summarize(device), ...result });
+        return sessionResult(sessionId, device, result);
       }),
   );
 
@@ -497,7 +508,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
         "Read stdout, stderr, or combined logs for a background job. Use offset/nextOffset to follow output while the job is running, or tailBytes to fetch the last part of a long build or E2E log.",
       inputSchema: z.object({
         sessionId: sessionIdSchema,
-        jobId: z.string().describe("jobId returned by start_command"),
+        jobId: jobIdSchema,
         stream: z.enum(["stdout", "stderr", "combined"]).optional(),
         offset: z.number().int().nonnegative().optional().describe("Byte offset to start reading from"),
         limit: z.number().int().positive().optional().describe("Maximum bytes to return"),
@@ -517,7 +528,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
           { stream, offset, limit, tailBytes },
           sessionId,
         );
-        return textResult({ sessionId, device: summarize(device), logs });
+        return sessionResult(sessionId, device, { logs });
       }),
   );
 
@@ -529,7 +540,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
         "Wait until a background job exits or the wait timeout elapses. Returns the latest job status, including exitCode when the process has finished.",
       inputSchema: z.object({
         sessionId: sessionIdSchema,
-        jobId: z.string().describe("jobId returned by start_command"),
+        jobId: jobIdSchema,
         timeoutMs: z
           .number()
           .int()
@@ -543,7 +554,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
         const job = await runtime.registry
           .clientFor(device)
           .waitJob(jobId, timeoutMs ?? 30_000, sessionId);
-        return textResult({ sessionId, device: summarize(device), job });
+        return sessionResult(sessionId, device, { job });
       }),
   );
 
@@ -554,13 +565,13 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
       description: "Stop a background job and its child processes, then return the latest job status.",
       inputSchema: z.object({
         sessionId: sessionIdSchema,
-        jobId: z.string().describe("jobId returned by start_command"),
+        jobId: jobIdSchema,
       }),
     },
     async ({ sessionId, jobId }) =>
       withSessionTool(runtime, sessionId, async (device) => {
         const job = await runtime.registry.clientFor(device).stopJob(jobId, sessionId);
-        return textResult({ sessionId, device: summarize(device), job });
+        return sessionResult(sessionId, device, { job });
       }),
   );
 
@@ -585,7 +596,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
           { path: filePath, offset, limit, encoding },
           sessionId,
         );
-        return textResult({ sessionId, device: summarize(device), file });
+        return sessionResult(sessionId, device, { file });
       }),
   );
 
@@ -604,7 +615,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     async ({ sessionId, path: dirPath }) =>
       withSessionTool(runtime, sessionId, async (device) => {
         const listing = await runtime.registry.clientFor(device).listDir(dirPath, sessionId);
-        return textResult({ sessionId, device: summarize(device), listing });
+        return sessionResult(sessionId, device, { listing });
       }),
   );
 
@@ -628,7 +639,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
           localPath,
           remotePath,
         );
-        return textResult({ sessionId, device: summarize(device), result });
+        return sessionResult(sessionId, device, { result });
       }),
   );
 
@@ -657,7 +668,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
           remotePath,
           destination,
         );
-        return textResult({ sessionId, device: summarize(device), result });
+        return sessionResult(sessionId, device, { result });
       }),
   );
 
@@ -676,7 +687,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     async ({ sessionId, query }) =>
       withSessionTool(runtime, sessionId, async (device) => {
         const result = await runtime.registry.clientFor(device).listProcesses(query, sessionId);
-        return textResult({ sessionId, device: summarize(device), ...result });
+        return sessionResult(sessionId, device, result);
       }),
   );
 
@@ -698,7 +709,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
         const result = await runtime.registry
           .clientFor(device)
           .killProcess({ pid, tree, force }, sessionId);
-        return textResult({ sessionId, device: summarize(device), result });
+        return sessionResult(sessionId, device, { result });
       }),
   );
 

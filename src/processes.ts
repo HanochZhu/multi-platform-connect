@@ -4,6 +4,10 @@ import type { KillProcessRequest, KillProcessResult, ProcessInfo } from "./proto
 
 const execFileAsync = promisify(execFile);
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object";
+}
+
 function parseUnixProcesses(stdout: string): ProcessInfo[] {
   const processes: ProcessInfo[] = [];
   for (const line of stdout.split("\n")) {
@@ -12,12 +16,12 @@ function parseUnixProcesses(stdout: string): ProcessInfo[] {
       continue;
     }
     const command = match[4]?.trim() ?? "";
-    const name = command.split(/\s+/)[0] ?? "";
+    const executable = command.split(/\s+/)[0] ?? "";
     processes.push({
       pid: Number(match[1]),
       ppid: Number(match[2]),
       user: match[3],
-      name: name.split(/[\\/]/).pop() || name,
+      name: executable.split(/[\\/]/).pop() || executable,
       command,
     });
   }
@@ -26,10 +30,10 @@ function parseUnixProcesses(stdout: string): ProcessInfo[] {
 
 function asProcessArray(value: unknown): Array<Record<string, unknown>> {
   if (Array.isArray(value)) {
-    return value.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object");
+    return value.filter(isRecord);
   }
-  if (value && typeof value === "object") {
-    return [value as Record<string, unknown>];
+  if (isRecord(value)) {
+    return [value];
   }
   return [];
 }

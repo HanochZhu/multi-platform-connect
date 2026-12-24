@@ -16,6 +16,22 @@ function joinRemote(base: string, name: string): string {
   return `${base.replace(/[\\/]+$/, "")}${separator}${name}`;
 }
 
+function createTransferResult(localPath: string, remotePath: string): TransferResult {
+  return {
+    localPath,
+    remotePath,
+    files: 0,
+    bytes: 0,
+    entries: [],
+  };
+}
+
+function recordFile(result: TransferResult, file: FileStatResult): void {
+  result.files += 1;
+  result.bytes += file.size;
+  result.entries.push(file);
+}
+
 async function uploadRecursive(
   client: AgentClient,
   sessionId: string,
@@ -41,10 +57,7 @@ async function uploadRecursive(
   if (!stats.isFile()) {
     throw new Error(`unsupported local path: ${localPath}`);
   }
-  const uploaded = await client.uploadFile(localPath, remotePath, sessionId);
-  result.files += 1;
-  result.bytes += uploaded.size;
-  result.entries.push(uploaded);
+  recordFile(result, await client.uploadFile(localPath, remotePath, sessionId));
 }
 
 async function downloadRecursive(
@@ -72,10 +85,7 @@ async function downloadRecursive(
   if (info.type !== "file") {
     throw new Error(`unsupported remote path: ${remotePath}`);
   }
-  const downloaded = await client.downloadFile(remotePath, localPath, sessionId);
-  result.files += 1;
-  result.bytes += downloaded.size;
-  result.entries.push(downloaded);
+  recordFile(result, await client.downloadFile(remotePath, localPath, sessionId));
 }
 
 export async function uploadPath(
@@ -85,13 +95,7 @@ export async function uploadPath(
   remotePath: string,
 ): Promise<TransferResult> {
   const resolvedLocal = path.resolve(localPath);
-  const result: TransferResult = {
-    localPath: resolvedLocal,
-    remotePath,
-    files: 0,
-    bytes: 0,
-    entries: [],
-  };
+  const result = createTransferResult(resolvedLocal, remotePath);
   await uploadRecursive(client, sessionId, resolvedLocal, remotePath, result);
   return result;
 }
@@ -103,13 +107,7 @@ export async function downloadPath(
   localPath: string,
 ): Promise<TransferResult> {
   const resolvedLocal = path.resolve(localPath);
-  const result: TransferResult = {
-    localPath: resolvedLocal,
-    remotePath,
-    files: 0,
-    bytes: 0,
-    entries: [],
-  };
+  const result = createTransferResult(resolvedLocal, remotePath);
   await downloadRecursive(client, sessionId, remotePath, resolvedLocal, result);
   return result;
 }

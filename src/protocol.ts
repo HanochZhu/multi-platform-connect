@@ -139,7 +139,7 @@ export interface ExecResult {
 export type JobStatus = "running" | "exited" | "stopped";
 export type JobLogStream = "stdout" | "stderr" | "combined";
 
-export interface StartJobRequest extends ExecRequest {}
+export type StartJobRequest = ExecRequest;
 
 export interface JobRecord {
   jobId: string;
@@ -198,13 +198,7 @@ export interface FileStatResult {
   mtime: string;
 }
 
-export interface FileListEntry {
-  name: string;
-  path: string;
-  type: "file" | "directory" | "other";
-  size: number;
-  mtime: string;
-}
+export type FileListEntry = FileStatResult;
 
 export interface FileListResult {
   path: string;

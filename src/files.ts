@@ -1,4 +1,4 @@
-import { createReadStream } from "node:fs";
+import { createReadStream, type Stats } from "node:fs";
 import { mkdir, open, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -19,7 +19,7 @@ function requirePath(value: string | undefined): string {
   return path.resolve(trimmed);
 }
 
-function fileType(stats: { isFile(): boolean; isDirectory(): boolean }): FileStatResult["type"] {
+function fileType(stats: Stats): FileStatResult["type"] {
   if (stats.isFile()) {
     return "file";
   }
@@ -27,6 +27,16 @@ function fileType(stats: { isFile(): boolean; isDirectory(): boolean }): FileSta
     return "directory";
   }
   return "other";
+}
+
+function fileInfo(targetPath: string, stats: Stats): FileStatResult {
+  return {
+    path: targetPath,
+    name: path.basename(targetPath),
+    type: fileType(stats),
+    size: stats.size,
+    mtime: stats.mtime.toISOString(),
+  };
 }
 
 function clampReadLimit(limit: number | undefined): number {
@@ -40,16 +50,15 @@ function looksBinary(buffer: Buffer): boolean {
   return buffer.includes(0);
 }
 
+function assertTransferSize(size: number): void {
+  if (size > MAX_FILE_TRANSFER_BYTES) {
+    throw new Error(`file exceeds ${MAX_FILE_TRANSFER_BYTES} bytes`);
+  }
+}
+
 export async function statPath(targetPath: string): Promise<FileStatResult> {
   const resolved = requirePath(targetPath);
-  const stats = await stat(resolved);
-  return {
-    path: resolved,
-    name: path.basename(resolved),
-    type: fileType(stats),
-    size: stats.size,
-    mtime: stats.mtime.toISOString(),
-  };
+  return fileInfo(resolved, await stat(resolved));
 }
 
 export async function listDirectory(targetPath: string): Promise<FileListResult> {
@@ -62,14 +71,7 @@ export async function listDirectory(targetPath: string): Promise<FileListResult>
   const entries = await Promise.all(
     names.map(async (name) => {
       const entryPath = path.join(resolved, name);
-      const entryStats = await stat(entryPath);
-      return {
-        name,
-        path: entryPath,
-        type: fileType(entryStats),
-        size: entryStats.size,
-        mtime: entryStats.mtime.toISOString(),
-      };
+      return fileInfo(entryPath, await stat(entryPath));
     }),
   );
   entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -83,16 +85,14 @@ export async function readFileChunk(request: FileReadRequest): Promise<FileReadR
     throw new Error(`path is not a file: ${resolved}`);
   }
   const offset = Math.min(Math.max(0, Math.floor(request.offset ?? 0)), stats.size);
-  const limit = clampReadLimit(request.limit);
-  const length = Math.min(limit, stats.size - offset);
+  const length = Math.min(clampReadLimit(request.limit), stats.size - offset);
   const handle = await open(resolved, "r");
   try {
     const buffer = Buffer.alloc(length);
     if (length > 0) {
       await handle.read(buffer, 0, length, offset);
     }
-    const encoding =
-      request.encoding ?? (looksBinary(buffer) ? "base64" : "utf8");
+    const encoding = request.encoding ?? (looksBinary(buffer) ? "base64" : "utf8");
     return {
       path: resolved,
       offset,
@@ -114,9 +114,7 @@ export async function makeDirectory(targetPath: string): Promise<FileStatResult>
 }
 
 export async function writeUploadedFile(targetPath: string, data: Buffer): Promise<FileStatResult> {
-  if (data.byteLength > MAX_FILE_TRANSFER_BYTES) {
-    throw new Error(`file exceeds ${MAX_FILE_TRANSFER_BYTES} bytes`);
-  }
+  assertTransferSize(data.byteLength);
   const resolved = requirePath(targetPath);
   await mkdir(path.dirname(resolved), { recursive: true });
   await writeFile(resolved, data);
@@ -131,9 +129,7 @@ export async function openDownload(targetPath: string): Promise<{
   if (info.type !== "file") {
     throw new Error(`path is not a file: ${info.path}`);
   }
-  if (info.size > MAX_FILE_TRANSFER_BYTES) {
-    throw new Error(`file exceeds ${MAX_FILE_TRANSFER_BYTES} bytes`);
-  }
+  assertTransferSize(info.size);
   return {
     stat: info,
     stream: createReadStream(info.path),

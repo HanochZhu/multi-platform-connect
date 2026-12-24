@@ -28,6 +28,9 @@ describe("agent server", () => {
       assert.equal(info.name, "test-mac");
       assert.equal(info.capabilities.exec, true);
       assert.equal(info.capabilities.control, true);
+      assert.equal(info.capabilities.jobs, true);
+      assert.equal(info.capabilities.files, true);
+      assert.equal(info.capabilities.processes, true);
 
       await assert.rejects(() => stranger.info(), /unauthorized/);
 
@@ -43,9 +46,6 @@ describe("agent server", () => {
       );
       assert.equal(result.stdout, "pong");
       assert.equal(result.exitCode, 0);
-      assert.equal(info.capabilities.jobs, true);
-      assert.equal(info.capabilities.files, true);
-      assert.equal(info.capabilities.processes, true);
 
       const job = await client.startJob(
         {

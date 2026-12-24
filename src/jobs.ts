@@ -31,22 +31,27 @@ interface JobState {
   closed: Promise<void>;
 }
 
-function clampLogLimit(limit: number | undefined): number {
-  if (!limit || Number.isNaN(limit)) {
-    return DEFAULT_JOB_LOG_READ_BYTES;
-  }
-  return Math.min(Math.max(1, Math.floor(limit)), MAX_JOB_LOG_READ_BYTES);
+function isMissingFile(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException).code === "ENOENT";
 }
 
-function clampWait(timeoutMs: number | undefined): number {
-  if (!timeoutMs || Number.isNaN(timeoutMs)) {
-    return DEFAULT_JOB_WAIT_MS;
+function clampPositive(
+  value: number | undefined,
+  fallback: number,
+  max: number,
+): number {
+  if (!value || Number.isNaN(value)) {
+    return fallback;
   }
-  return Math.min(Math.max(1, Math.floor(timeoutMs)), MAX_JOB_WAIT_MS);
+  return Math.min(Math.max(1, Math.floor(value)), max);
 }
 
 function logFile(dir: string, stream: JobLogStream): string {
   return path.join(dir, `${stream}.log`);
+}
+
+function isJobLogStream(value: string): value is JobLogStream {
+  return value === "stdout" || value === "stderr" || value === "combined";
 }
 
 async function readLogSlice(
@@ -54,12 +59,10 @@ async function readLogSlice(
   offset: number,
   limit: number,
 ): Promise<{ size: number; offset: number; buffer: Buffer }> {
-  let size = 0;
   try {
     const handle = await open(filePath, "r");
     try {
-      const stats = await handle.stat();
-      size = stats.size;
+      const size = (await handle.stat()).size;
       const start = Math.min(Math.max(0, offset), size);
       const length = Math.min(limit, size - start);
       const buffer = Buffer.alloc(length);
@@ -71,11 +74,22 @@ async function readLogSlice(
       await handle.close();
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+    if (isMissingFile(error)) {
       return { size: 0, offset: 0, buffer: Buffer.alloc(0) };
     }
     throw error;
   }
+}
+
+async function closeLogStreams(state: JobState): Promise<void> {
+  state.stdoutStream.end();
+  state.stderrStream.end();
+  state.combinedStream.end();
+  await Promise.all([
+    finished(state.stdoutStream).catch(() => undefined),
+    finished(state.stderrStream).catch(() => undefined),
+    finished(state.combinedStream).catch(() => undefined),
+  ]);
 }
 
 export class JobStore {
@@ -101,7 +115,6 @@ export class JobStore {
     const stdoutStream = createWriteStream(logFile(dir, "stdout"));
     const stderrStream = createWriteStream(logFile(dir, "stderr"));
     const combinedStream = createWriteStream(logFile(dir, "combined"));
-    const startedAt = new Date().toISOString();
     const record: JobRecord = {
       jobId,
       sessionId,
@@ -114,7 +127,7 @@ export class JobStore {
       status: "running",
       exitCode: null,
       signal: null,
-      startedAt,
+      startedAt: new Date().toISOString(),
       endedAt: null,
       durationMs: null,
       timedOut: false,
@@ -146,7 +159,7 @@ export class JobStore {
     await this.persist(state);
 
     const started = Date.now();
-    const append = (stream: "stdout" | "stderr", chunk: Buffer) => {
+    const append = (stream: "stdout" | "stderr", chunk: Buffer): void => {
       const target = stream === "stdout" ? stdoutStream : stderrStream;
       target.write(chunk);
       combinedStream.write(chunk);
@@ -170,7 +183,11 @@ export class JobStore {
     }
 
     state.closed = new Promise((resolve) => {
-      const finish = async (exitCode: number | null, signal: NodeJS.Signals | null, error?: string) => {
+      const finish = async (
+        exitCode: number | null,
+        signal: NodeJS.Signals | null,
+        error?: string,
+      ): Promise<void> => {
         if (record.endedAt) {
           resolve();
           return;
@@ -178,14 +195,7 @@ export class JobStore {
         if (state.timer) {
           clearTimeout(state.timer);
         }
-        stdoutStream.end();
-        stderrStream.end();
-        combinedStream.end();
-        await Promise.all([
-          finished(stdoutStream).catch(() => undefined),
-          finished(stderrStream).catch(() => undefined),
-          finished(combinedStream).catch(() => undefined),
-        ]);
+        await closeLogStreams(state);
         record.exitCode = exitCode;
         record.signal = signal;
         record.endedAt = new Date().toISOString();
@@ -224,11 +234,15 @@ export class JobStore {
   async logs(jobId: string, request: JobLogsRequest = {}): Promise<JobLogsResult> {
     const state = this.require(jobId);
     const stream = request.stream ?? "combined";
-    if (stream !== "stdout" && stream !== "stderr" && stream !== "combined") {
+    if (!isJobLogStream(stream)) {
       throw new Error("stream must be stdout, stderr, or combined");
     }
     const filePath = logFile(state.dir, stream);
-    const limit = clampLogLimit(request.tailBytes ?? request.limit);
+    const limit = clampPositive(
+      request.tailBytes ?? request.limit,
+      DEFAULT_JOB_LOG_READ_BYTES,
+      MAX_JOB_LOG_READ_BYTES,
+    );
     let offset = Math.max(0, Math.floor(request.offset ?? 0));
     if (request.tailBytes && request.tailBytes > 0) {
       const probe = await readLogSlice(filePath, 0, 0);
@@ -254,7 +268,7 @@ export class JobStore {
     if (state.record.status !== "running") {
       return { ...state.record };
     }
-    const waitMs = clampWait(timeoutMs);
+    const waitMs = clampPositive(timeoutMs, DEFAULT_JOB_WAIT_MS, MAX_JOB_WAIT_MS);
     await Promise.race([
       state.closed,
       new Promise<void>((resolve) => {
@@ -306,5 +320,4 @@ export class JobStore {
   private async persist(state: JobState): Promise<void> {
     await writeFile(path.join(state.dir, "meta.json"), `${JSON.stringify(state.record, null, 2)}\n`);
   }
-
 }
