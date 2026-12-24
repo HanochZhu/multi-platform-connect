@@ -1,36 +1,38 @@
 # multi-platform-connect
 
-局域网跨平台测试 MCP 工具。每台要测的机器运行一个设备 Agent，负责截屏和执行命令；控制机运行 MCP 服务，让 Cursor 等环境里的 Agent 发现设备、选择目标、截屏并跑命令。
+[English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
-## 架构
+LAN MCP toolkit for cross-platform testing. Each machine under test runs a device agent that captures screenshots and executes commands. The control machine runs the MCP server so an agent in Cursor or a similar environment can discover devices, pick a target, take screenshots, and run commands.
+
+## Architecture
 
 ```
 Cursor / Agent
       │ stdio
       ▼
- MCP 服务（控制机）  ── LAN ──►  设备 Agent（macOS / Linux / Windows）
-      │                              │
-      └──── mDNS + UDP 广播发现 ──────┘
+ MCP server (control machine)  ── LAN ──►  Device agent (macOS / Linux / Windows)
+      │                                          │
+      └──────── mDNS + UDP broadcast discovery ──┘
 ```
 
-- 控制机启动 MCP 时会自动拉起本机 Agent，当前这台机器可以直接测。
-- 其他机器需要单独安装并启动设备 Agent，并与控制机使用同一份共享 token。
-- Agent 默认监听 TCP `17890`，发现广播使用 UDP `17891`。
+- Starting MCP on the control machine also starts the local agent, so that machine is ready to test immediately.
+- Other machines need the device agent installed and started, and they must share the same token as the control machine.
+- The agent listens on TCP `17890` by default. Discovery broadcasts use UDP `17891`.
 
-## 环境要求
+## Requirements
 
-- Node.js 20 或更高版本
-- 各设备在同一局域网，并能互相访问 Agent 端口
-- 截屏依赖：
-  - macOS：系统自带 `screencapture`；需要给终端或 Node 打开「屏幕录制」权限
-  - Linux：安装 `grim`、`gnome-screenshot`、`scrot` 或 ImageMagick 的 `import` 之一
-  - Windows：系统自带 PowerShell
+- Node.js 20 or later
+- All devices on the same LAN, with access to the agent port
+- Screenshot dependencies:
+  - macOS: built-in `screencapture`; grant Screen Recording permission to the terminal or Node
+  - Linux: install one of `grim`, `gnome-screenshot`, `scrot`, or ImageMagick `import`
+  - Windows: built-in PowerShell
 
-## 安装设备 Agent
+## Install the device agent
 
-在每一台需要被测试的机器上执行下面步骤。控制机如果只通过 MCP 使用本机，可以跳过单独启动 Agent。
+Follow these steps on every machine that needs to be tested. If the control machine only uses MCP against itself, you can skip starting a separate agent there.
 
-### 1. 获取代码并安装依赖
+### 1. Clone the repo and install dependencies
 
 ```bash
 git clone git@github.com:HanochZhu/multi-platform-connect.git
@@ -38,55 +40,55 @@ cd multi-platform-connect
 npm install
 ```
 
-Windows PowerShell 同样使用上述命令。若使用 HTTPS：
+The same commands work in Windows PowerShell. For HTTPS:
 
 ```bash
 git clone https://github.com/HanochZhu/multi-platform-connect.git
 ```
 
-### 2. 同步共享 token
+### 2. Share the token
 
-设备之间用同一份 token 鉴权。第一次运行时，每台机器会在 `~/.multi-platform-connect/config.json` 生成自己的 token，所以其他机器必须改成控制机的 token。
+Devices authenticate with one shared token. On first run, each machine writes its own token to `~/.multi-platform-connect/config.json`, so every other machine must use the control machine token.
 
-在控制机上查看 token：
+Print the token on the control machine:
 
 ```bash
 npx tsx src/cli.ts token
 ```
 
-在目标机器上任选一种方式写入同一份 token。
+On the target machine, set that same token in one of these ways.
 
-临时生效（当前终端）：
+Current terminal only:
 
 ```bash
 # macOS / Linux
-export MPC_TOKEN='粘贴控制机上的 token'
+export MPC_TOKEN='paste-the-control-machine-token'
 ```
 
 ```powershell
 # Windows PowerShell
-$env:MPC_TOKEN = "粘贴控制机上的 token"
+$env:MPC_TOKEN = "paste-the-control-machine-token"
 ```
 
-长期生效：编辑 `~/.multi-platform-connect/config.json`，把 `token` 改成控制机的值。Windows 路径是 `%USERPROFILE%\.multi-platform-connect\config.json`。
+Persistent: edit `~/.multi-platform-connect/config.json` and set `token` to the control machine value. On Windows the path is `%USERPROFILE%\.multi-platform-connect\config.json`.
 
-也可以先在目标机器跑一次任意命令生成配置文件，再改其中的 `token`。
+You can also run any command once on the target machine to generate the config file, then edit `token`.
 
-### 3. 启动 Agent
+### 3. Start the agent
 
-保持这个进程运行，MCP 才能连上这台设备：
+Keep this process running so MCP can reach the device:
 
 ```bash
 npx tsx src/cli.ts agent
 ```
 
-或：
+or:
 
 ```bash
 npm run agent
 ```
 
-启动成功后会打印类似信息：
+A successful start prints output similar to:
 
 ```text
 device agent listening on 192.168.1.20:17890 (hostname)
@@ -95,88 +97,88 @@ lan: http://192.168.1.20:17890
 Keep this process running so the MCP server can reach this device.
 ```
 
-常用参数：
+Common options:
 
 ```bash
 npx tsx src/cli.ts agent --port 17890 --name lab-mac
 ```
 
-| 参数 / 环境变量 | 作用 |
+| Flag / environment variable | Purpose |
 | --- | --- |
-| `--port` / `MPC_AGENT_PORT` | Agent HTTP 端口，默认 `17890` |
-| `--name` / `MPC_DEVICE_NAME` | 对外展示的设备名 |
-| `--host` | 监听地址，默认 `0.0.0.0` |
-| `MPC_TOKEN` | 覆盖共享 token |
+| `--port` / `MPC_AGENT_PORT` | Agent HTTP port, default `17890` |
+| `--name` / `MPC_DEVICE_NAME` | Advertised device name |
+| `--host` | Listen address, default `0.0.0.0` |
+| `MPC_TOKEN` | Override the shared token |
 
-### 4. 放行局域网端口
+### 4. Open LAN ports
 
-确保控制机能访问目标机器的：
+Make sure the control machine can reach the target machine on:
 
-- TCP `17890`：Agent HTTP 接口
-- UDP `17891`：局域网发现广播
-- mDNS（UDP `5353`）：设备自动发现
+- TCP `17890`: agent HTTP API
+- UDP `17891`: LAN discovery broadcast
+- mDNS (UDP `5353`): automatic device discovery
 
-如果系统防火墙拦截 Node.js，请允许入站访问上述端口。
+If the system firewall blocks Node.js, allow inbound access to these ports.
 
-### 5. 确认 Agent 已就绪
+### 5. Confirm the agent is ready
 
-在目标机器本机检查健康状态：
+Check health on the target machine:
 
 ```bash
 curl http://127.0.0.1:17890/health
 ```
 
-在控制机上列出已发现设备：
+List discovered devices on the control machine:
 
 ```bash
 npx tsx src/cli.ts devices
 ```
 
-返回结果里应能看到目标设备，且 `authorized` 为 `true`。若设备在线但 `authorized` 为 `false`，说明两边 token 不一致。
+The target device should appear with `authorized` set to `true`. If the device is online but `authorized` is `false`, the tokens do not match.
 
-### 6. 发现失败时手动登记
+### 6. Register a device manually if discovery fails
 
-mDNS 或广播被网络隔离时，在控制机上登记目标地址：
+If mDNS or broadcast is blocked, register the target address on the control machine:
 
 ```bash
 npx tsx src/cli.ts peer add 192.168.1.20:17890
 ```
 
-也可以设置环境变量 `MPC_PEERS=192.168.1.20:17890,192.168.1.21:17890`。
+You can also set `MPC_PEERS=192.168.1.20:17890,192.168.1.21:17890`.
 
-## 在控制机启动 MCP
+## Start MCP on the control machine
 
-项目已包含 `.cursor/mcp.json`。在 Cursor 中打开本仓库并启用该 MCP 后，Agent 即可调用设备能力。
+This repo includes `.cursor/mcp.json`. Open the project in Cursor and enable that MCP server so the agent can call device tools.
 
-也可以手动启动：
+You can also start it manually:
 
 ```bash
 npx tsx src/cli.ts mcp
 ```
 
-MCP 启动时会自动运行本机 Agent。若本机已经单独启动了 Agent，端口占用时会复用现有进程。若希望 MCP 不拉起本机 Agent，设置 `MPC_NO_LOCAL_AGENT=1`。
+MCP starts the local agent automatically. If an agent is already running on that machine, MCP reuses the existing process when the port is taken. Set `MPC_NO_LOCAL_AGENT=1` if MCP should skip starting the local agent.
 
-## Agent 可用的 MCP 工具
+## MCP tools available to the agent
 
-| 工具 | 作用 |
+| Tool | Purpose |
 | --- | --- |
-| `list_devices` | 列出局域网设备，含系统、架构、地址、在线状态和能力 |
-| `get_device` | 查看单台设备详情 |
-| `select_device` | 选定后续测试设备 |
-| `get_selected_device` | 查看当前选中的设备 |
-| `screenshot` | 截取目标设备屏幕并返回图片 |
-| `run_command` | 在目标设备执行命令，返回命令参数、stdout、stderr、退出码和耗时 |
+| `list_devices` | List LAN devices with OS, architecture, addresses, online status, and capabilities |
+| `get_device` | Show details for one device |
+| `select_device` | Choose the device for later tests |
+| `get_selected_device` | Show the currently selected device |
+| `screenshot` | Capture the target device screen and return the image |
+| `run_command` | Run a command on the target device and return the command parameters, stdout, stderr, exit code, and duration |
 
-多台设备同时在线时，先 `list_devices`，再 `select_device`。只有一台可用设备时，截屏和命令会落到那一台。
+When more than one device is online, call `list_devices`, then `select_device`. If only one device is available, screenshots and commands go to that device.
 
-## 常用命令
+## Common commands
 
 ```bash
-npx tsx src/cli.ts mcp                      # 启动 MCP
-npx tsx src/cli.ts agent                    # 启动设备 Agent
-npx tsx src/cli.ts devices                  # 列出局域网设备
-npx tsx src/cli.ts token                    # 打印共享 token
-npx tsx src/cli.ts peer add <host:port>     # 手动登记设备
-npm test                                    # 运行测试
-npm run typecheck                           # 类型检查
+npx tsx src/cli.ts mcp                      # Start MCP
+npx tsx src/cli.ts agent                    # Start the device agent
+npx tsx src/cli.ts devices                  # List LAN devices
+npx tsx src/cli.ts token                    # Print the shared token
+npx tsx src/cli.ts peer add <host:port>     # Register a device manually
+npm test                                    # Run tests
+npm run typecheck                           # Type-check
 ```
