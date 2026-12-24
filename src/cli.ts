@@ -10,6 +10,12 @@ import { preferredLanAddress } from "./net.js";
 import { confirmPendingPair, pairingStores } from "./pairing.js";
 import { startPeer, type PeerRuntime } from "./peer.js";
 import type { DeviceRecord } from "./protocol.js";
+import { downloadPath, uploadPath } from "./transfer.js";
+import {
+  maybeAutoUpdate,
+  restartCurrentProcess,
+  startAutoUpdateWatch,
+} from "./update.js";
 
 function printHelp(): void {
   console.error(`multi-platform-connect (mpc)
@@ -20,12 +26,23 @@ Usage:
   mpc devices                     List discovered LAN peers
   mpc screenshot [--device id]    Capture a peer screen to a file
   mpc exec [--device id] -- cmd   Run a command on a peer
+  mpc job start|status|logs|wait|stop|list
+                                  Manage background commands on a peer
+  mpc cat --path <remote>         Read a remote file chunk
+  mpc ls --path <remote>          List a remote directory
+  mpc put --local <path> --remote <path>
+                                  Upload a local file or directory
+  mpc get --remote <path> [--local <path>]
+                                  Download a remote file or directory
+  mpc ps [--query text]           List processes on a peer
+  mpc kill --pid <n>              Stop a process on a peer
   mpc token                       Print this peer token
   mpc peer add <host:port>        Remember a peer that mDNS cannot find
   mpc access [all|whitelist]      Show or set the incoming access mode
   mpc whitelist [add|remove id]   List or edit the pairing whitelist
   mpc pair pending                Show pending first-connection codes
   mpc pair confirm <code>         Confirm a pending 6-digit pairing code
+  mpc update                      Pull the latest GitHub version if it is newer
 
 Environment:
   MPC_TOKEN          Override this peer token
@@ -33,6 +50,7 @@ Environment:
   MPC_DEVICE_NAME    Override the advertised device name
   MPC_PEERS          Comma-separated host:port list
   MPC_NO_LOCAL_AGENT Set to 1 to skip auto-starting the local peer
+  MPC_NO_AUTO_UPDATE Set to 1 to skip checking GitHub for a newer version
 `);
 }
 
@@ -73,17 +91,32 @@ async function withRemoteControl<T>(
   }
 }
 
+async function applyStartupUpdate(): Promise<void> {
+  const result = await maybeAutoUpdate();
+  if (result.updated) {
+    await restartCurrentProcess();
+  }
+}
+
 async function runMcp(): Promise<void> {
+  await applyStartupUpdate();
   const runtime = await startMcpRuntime();
   const handle = serveStdio(() => createMcpServer(runtime));
   console.error("mpc MCP server running on stdio");
+  const stopWatch = startAutoUpdateWatch(async () => {
+    await handle.close();
+    await runtime.close();
+    await restartCurrentProcess();
+  });
   onShutdown(async () => {
+    stopWatch();
     await handle.close();
     await runtime.close();
   });
 }
 
 async function runAgent(argv: string[]): Promise<void> {
+  await applyStartupUpdate();
   const { values } = parseArgs({
     args: argv,
     options: {
@@ -112,7 +145,14 @@ async function runAgent(argv: string[]): Promise<void> {
       : "Access mode is all. The first connection from another LAN peer is allowed after a prompt.",
   );
   console.error("Keep this process running so other peers can reach this device.");
-  onShutdown(() => runtime.close());
+  const stopWatch = startAutoUpdateWatch(async () => {
+    await runtime.close();
+    await restartCurrentProcess();
+  });
+  onShutdown(async () => {
+    stopWatch();
+    await runtime.close();
+  });
 }
 
 async function runDevices(): Promise<void> {
@@ -194,6 +234,222 @@ async function runExec(argv: string[]): Promise<void> {
       if (result.exitCode && result.exitCode !== 0) {
         process.exitCode = result.exitCode;
       }
+    });
+  });
+}
+
+async function runJob(argv: string[]): Promise<void> {
+  const [action, ...rest] = argv;
+  const separator = rest.indexOf("--");
+  const flagArgs = separator === -1 ? rest : rest.slice(0, separator);
+  const commandArgs = separator === -1 ? [] : rest.slice(separator + 1);
+  const { values, positionals } = parseArgs({
+    args: flagArgs,
+    options: {
+      device: { type: "string" },
+      cwd: { type: "string" },
+      timeout: { type: "string" },
+      id: { type: "string" },
+      offset: { type: "string" },
+      limit: { type: "string" },
+      tail: { type: "string" },
+      stream: { type: "string" },
+    },
+    allowPositionals: true,
+  });
+
+  await withPeerRuntime(async (runtime) => {
+    await withRemoteControl(runtime, values.device, async (_device, client, sessionId) => {
+      if (action === "start") {
+        const command = commandArgs[0] ?? positionals.join(" ").trim();
+        const args = commandArgs.length > 1 ? commandArgs.slice(1) : [];
+        if (!command) {
+          throw new Error("Usage: mpc job start [--device id] -- <command> [args...]");
+        }
+        writeJson(
+          await client.startJob(
+            {
+              command,
+              args,
+              cwd: values.cwd,
+              timeoutMs: values.timeout ? Number(values.timeout) : undefined,
+              shell: commandArgs.length === 0,
+            },
+            sessionId,
+          ),
+        );
+        return;
+      }
+      if (action === "list") {
+        writeJson(await client.listJobs(sessionId));
+        return;
+      }
+      const jobId = values.id ?? positionals[0];
+      if (!jobId) {
+        throw new Error("Usage: mpc job status|logs|wait|stop --id <jobId>");
+      }
+      if (action === "status") {
+        writeJson(await client.getJob(jobId, sessionId));
+        return;
+      }
+      if (action === "logs") {
+        writeJson(
+          await client.jobLogs(
+            jobId,
+            {
+              stream: values.stream as "stdout" | "stderr" | "combined" | undefined,
+              offset: values.offset ? Number(values.offset) : undefined,
+              limit: values.limit ? Number(values.limit) : undefined,
+              tailBytes: values.tail ? Number(values.tail) : undefined,
+            },
+            sessionId,
+          ),
+        );
+        return;
+      }
+      if (action === "wait") {
+        writeJson(
+          await client.waitJob(jobId, values.timeout ? Number(values.timeout) : 30_000, sessionId),
+        );
+        return;
+      }
+      if (action === "stop") {
+        writeJson(await client.stopJob(jobId, sessionId));
+        return;
+      }
+      throw new Error("Usage: mpc job start|status|logs|wait|stop|list");
+    });
+  });
+}
+
+async function runCat(argv: string[]): Promise<void> {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      device: { type: "string" },
+      path: { type: "string" },
+      offset: { type: "string" },
+      limit: { type: "string" },
+      encoding: { type: "string" },
+    },
+  });
+  if (!values.path) {
+    throw new Error("Usage: mpc cat [--device id] --path <remote-path>");
+  }
+  await withPeerRuntime(async (runtime) => {
+    await withRemoteControl(runtime, values.device, async (_device, client, sessionId) => {
+      writeJson(
+        await client.readFile(
+          {
+            path: values.path ?? "",
+            offset: values.offset ? Number(values.offset) : undefined,
+            limit: values.limit ? Number(values.limit) : undefined,
+            encoding: values.encoding === "base64" ? "base64" : values.encoding === "utf8" ? "utf8" : undefined,
+          },
+          sessionId,
+        ),
+      );
+    });
+  });
+}
+
+async function runLs(argv: string[]): Promise<void> {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      device: { type: "string" },
+      path: { type: "string" },
+    },
+  });
+  if (!values.path) {
+    throw new Error("Usage: mpc ls [--device id] --path <remote-path>");
+  }
+  await withPeerRuntime(async (runtime) => {
+    await withRemoteControl(runtime, values.device, async (_device, client, sessionId) => {
+      writeJson(await client.listDir(values.path ?? "", sessionId));
+    });
+  });
+}
+
+async function runPut(argv: string[]): Promise<void> {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      device: { type: "string" },
+      local: { type: "string" },
+      remote: { type: "string" },
+    },
+  });
+  if (!values.local || !values.remote) {
+    throw new Error("Usage: mpc put [--device id] --local <path> --remote <path>");
+  }
+  await withPeerRuntime(async (runtime) => {
+    await withRemoteControl(runtime, values.device, async (_device, client, sessionId) => {
+      writeJson(await uploadPath(client, sessionId, values.local ?? "", values.remote ?? ""));
+    });
+  });
+}
+
+async function runGet(argv: string[]): Promise<void> {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      device: { type: "string" },
+      local: { type: "string" },
+      remote: { type: "string" },
+    },
+  });
+  if (!values.remote) {
+    throw new Error("Usage: mpc get [--device id] --remote <path> [--local <path>]");
+  }
+  const localPath = values.local ?? path.resolve("mpc-downloads", path.basename(values.remote));
+  await withPeerRuntime(async (runtime) => {
+    await withRemoteControl(runtime, values.device, async (_device, client, sessionId) => {
+      writeJson(await downloadPath(client, sessionId, values.remote ?? "", localPath));
+    });
+  });
+}
+
+async function runPs(argv: string[]): Promise<void> {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      device: { type: "string" },
+      query: { type: "string" },
+    },
+  });
+  await withPeerRuntime(async (runtime) => {
+    await withRemoteControl(runtime, values.device, async (_device, client, sessionId) => {
+      writeJson(await client.listProcesses(values.query, sessionId));
+    });
+  });
+}
+
+async function runKill(argv: string[]): Promise<void> {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      device: { type: "string" },
+      pid: { type: "string" },
+      tree: { type: "boolean" },
+      force: { type: "boolean" },
+    },
+  });
+  if (!values.pid) {
+    throw new Error("Usage: mpc kill [--device id] --pid <n> [--force]");
+  }
+  await withPeerRuntime(async (runtime) => {
+    await withRemoteControl(runtime, values.device, async (_device, client, sessionId) => {
+      writeJson(
+        await client.killProcess(
+          {
+            pid: Number(values.pid),
+            tree: values.tree,
+            force: values.force,
+          },
+          sessionId,
+        ),
+      );
     });
   });
 }
@@ -281,6 +537,9 @@ async function main(): Promise<void> {
     case "agent":
       await runAgent(rest);
       return;
+    case "update":
+      writeJson(await maybeAutoUpdate({ manual: true }));
+      return;
     case "devices":
       await runDevices();
       return;
@@ -289,6 +548,27 @@ async function main(): Promise<void> {
       return;
     case "exec":
       await runExec(rest);
+      return;
+    case "job":
+      await runJob(rest);
+      return;
+    case "cat":
+      await runCat(rest);
+      return;
+    case "ls":
+      await runLs(rest);
+      return;
+    case "put":
+      await runPut(rest);
+      return;
+    case "get":
+      await runGet(rest);
+      return;
+    case "ps":
+      await runPs(rest);
+      return;
+    case "kill":
+      await runKill(rest);
       return;
     case "token":
       await runToken();

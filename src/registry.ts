@@ -9,6 +9,9 @@ const UNAVAILABLE_CAPABILITIES: DeviceCapabilities = {
   shell: false,
   computerUse: false,
   control: false,
+  jobs: false,
+  files: false,
+  processes: false,
 };
 
 export interface RegistryAuth {

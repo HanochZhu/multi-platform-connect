@@ -36,14 +36,10 @@ Cursor / Agent                         Cursor / Agent
 
 - Node.js 20 或更高版本
 - 各设备在同一局域网，并能互相访问对方的节点端口
-- 截屏依赖：
-  - macOS：系统自带 `screencapture`；需要给终端或 Node 打开「屏幕录制」权限
-  - Linux：安装 `grim`、`gnome-screenshot`、`scrot` 或 ImageMagick 的 `import` 之一
-  - Windows：系统自带 PowerShell
-- 键鼠控制依赖：
-  - macOS：给终端或 Node 打开「辅助功能」权限
-  - Linux：安装 `xdotool`
-  - Windows：系统自带 PowerShell
+- 截屏和键鼠控制优先使用随包装好的 `agent-desktop`。macOS 需要给终端或 Node 打开「屏幕录制」和「辅助功能」权限。
+- `agent-desktop` 不可用时的回退：
+  - 截屏：macOS 使用 `screencapture`；Linux 安装 `grim`、`gnome-screenshot`、`scrot` 或 ImageMagick 的 `import`；Windows 使用 PowerShell
+  - 键鼠：macOS 需要「辅助功能」；Linux 安装 `xdotool`；Windows 使用 PowerShell
 
 ## 安装节点
 
@@ -52,6 +48,8 @@ Cursor / Agent                         Cursor / Agent
 ### 1. 获取代码并安装依赖
 
 把本文最前面的[一句话安装](#一句话安装发给-agent)发给 Cursor 或其他 Agent。克隆完成后，Agent 按 `.cursor/skills/install-multi-platform-connect/SKILL.md` 执行。`npm install` 之后，在仓库根目录用 `npx mpc` 运行命令。
+
+启动 `npx mpc agent` 或 `npx mpc mcp` 时，会检查 GitHub 上的 `package.json` 版本。若远端版本更新，就拉取最新代码，必要时安装依赖并重启。拉取前工作区需要保持干净。设置 `MPC_NO_AUTO_UPDATE=1` 可跳过检查，也可以运行 `npx mpc update` 立即检查。
 
 ### 2. 启动节点
 
@@ -174,6 +172,18 @@ MCP 启动时会自动运行本机节点。若本机已经单独启动了节点�
 | `end_control` | 结束一次控制会话 |
 | `screenshot` | 截取 `sessionId` 绑定节点的屏幕并返回图片 |
 | `run_command` | 在 `sessionId` 绑定的节点执行命令，返回命令参数、stdout、stderr、退出码和耗时 |
+| `start_command` | 启动长时间运行的命令，并立即返回 `jobId` |
+| `get_job` | 查询后台任务状态、pid 和退出码 |
+| `list_jobs` | 列出目标节点上的后台任务 |
+| `job_logs` | 按偏移或从末尾读取任务日志，任务仍在运行时也可以读 |
+| `wait_job` | 等待后台任务结束，或等到本次等待超时 |
+| `stop_job` | 停止后台任务及其子进程 |
+| `read_file` | 分段读取远端文件，适合大日志和 JSON 产物 |
+| `list_dir` | 列出远端目录，例如 E2E 产物目录 |
+| `upload_file` | 把本机文件或目录上传到目标节点 |
+| `download_file` | 下载远端文件或目录，包括截图和日志 |
+| `list_processes` | 列出目标节点进程，可按名称或命令行过滤 |
+| `kill_process` | 先列出并确认 pid 后，结束指定进程 |
 | `computer_observe` | 截取 `sessionId` 对应远端屏幕，并返回显示尺寸和光标位置 |
 | `computer_move` | 移动 `sessionId` 绑定节点的鼠标 |
 | `computer_click` | 在 `sessionId` 绑定节点点击 |
@@ -182,7 +192,7 @@ MCP 启动时会自动运行本机节点。若本机已经单独启动了节点�
 | `computer_type` | 在 `sessionId` 绑定节点输入文字 |
 | `computer_key` | 在 `sessionId` 绑定节点按键或快捷键 |
 
-每一次控制对话都用 `sessionId` 区分。先 `list_devices`，再 `create_control` 或 `select_device`。控制者会拿到一个 `sessionId`，后续截屏、命令和键鼠操作都要带上同一个 id。多个对话即使控制同一台节点，也各自使用自己的会话。
+每一次控制对话都用 `sessionId` 区分。先 `list_devices`，再 `create_control` 或 `select_device`。控制者会拿到一个 `sessionId`，后续截屏、命令和键鼠操作都要带上同一个 id。一台机器同一时间只能被一个控制会话控制。同一控制者可以重新拿到当前会话；其他控制者会被拒绝，直到该会话结束或过期。
 
 ## 常用命令
 
@@ -192,10 +202,13 @@ npx mpc agent                    # 启动平权局域网节点
 npx mpc devices                  # 列出局域网节点
 npx mpc screenshot --device <id> # 截取某个节点屏幕
 npx mpc exec --device <id> -- uname -a
+npx mpc job start --device <id> -- npm test
+npx mpc get --device <id> --remote artifacts --local ./artifacts
 npx mpc token                    # 打印本机 token
 npx mpc peer add <host:port>     # 手动登记节点
 npx mpc access whitelist         # 改为白名单接入
 npx mpc pair confirm <code>      # 确认首次连接验证码
+npx mpc update                   # 若 GitHub 有更新版本则拉取最新代码
 npm test                                    # 运行测试
 npm run typecheck                           # 类型检查
 ```

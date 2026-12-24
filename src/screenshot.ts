@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { agentDesktopAvailable, captureAgentDesktopScreenshot } from "./agent-desktop.js";
 import { MAX_SCREENSHOT_BYTES, type ScreenshotResult } from "./protocol.js";
 
 function readImageSize(buffer: Buffer): { width: number; height: number } | undefined {
@@ -173,6 +174,14 @@ async function maybeCompress(
 }
 
 async function captureToFile(filePath: string): Promise<void> {
+  if (agentDesktopAvailable()) {
+    try {
+      await captureAgentDesktopScreenshot(filePath);
+      return;
+    } catch {
+      // Fall back to the platform screenshot tool.
+    }
+  }
   switch (os.platform()) {
     case "darwin":
       await captureMac(filePath);
@@ -180,8 +189,11 @@ async function captureToFile(filePath: string): Promise<void> {
     case "linux":
       await captureLinux(filePath);
       return;
-    default:
+    case "win32":
       await captureWindows(filePath);
+      return;
+    default:
+      throw new Error(`Screenshot is not supported on ${os.platform()}`);
   }
 }
 

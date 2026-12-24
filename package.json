@@ -1,6 +1,6 @@
 {
   "name": "multi-platform-connect",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "LAN MCP toolkit for agent-driven cross-platform testing",
   "type": "module",
   "bin": {
@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.6.0",
+    "agent-desktop": "^1.4.1",
     "bonjour-service": "^1.4.4",
     "tsx": "^4.23.16",
     "zod": "^4.6.7"

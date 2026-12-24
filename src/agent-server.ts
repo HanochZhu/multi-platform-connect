@@ -1,5 +1,7 @@
 import { createSocket, type Socket } from "node:dgram";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import path from "node:path";
+import { pipeline } from "node:stream/promises";
 import { Bonjour } from "bonjour-service";
 import { isAuthorized } from "./auth.js";
 import { runCommand } from "./command.js";
@@ -13,8 +15,18 @@ import {
 } from "./control-session.js";
 import { collectDeviceInfo } from "./device-info.js";
 import { getDisplayInfo } from "./display.js";
+import {
+  listDirectory,
+  makeDirectory,
+  openDownload,
+  readFileChunk,
+  statPath,
+  writeUploadedFile,
+} from "./files.js";
 import { performInput } from "./input.js";
+import { JobStore } from "./jobs.js";
 import { preferredLanAddress } from "./net.js";
+import { killProcess, listProcesses } from "./processes.js";
 import {
   createPendingPair,
   isPendingFresh,
@@ -31,6 +43,8 @@ import {
 import {
   BEACON_MAGIC,
   DEFAULT_BEACON_PORT,
+  MAX_FILE_TRANSFER_BYTES,
+  MAX_JSON_BODY_BYTES,
   SERVICE_TYPE,
   type AccessMode,
   type AgentOptions,
@@ -39,12 +53,18 @@ import {
   type CreateControlSessionResult,
   type EndControlSessionResult,
   type ExecRequest,
+  type FileMkdirRequest,
+  type FileReadRequest,
   type InputRequest,
+  type JobLogsRequest,
+  type KillProcessRequest,
   type ListControlSessionsResult,
   type PairPendingResult,
   type PairRequest,
   type PairResult,
   type PendingPair,
+  type StartJobRequest,
+  type WaitJobRequest,
 } from "./protocol.js";
 import { captureScreenshot } from "./screenshot.js";
 
@@ -54,6 +74,7 @@ export interface StartAgentOptions extends AgentOptions {
   accessMode?: AccessMode;
   getAccessMode?: () => Promise<AccessMode> | AccessMode;
   onFirstPair?: PairingNotifier;
+  dataDir?: string;
 }
 
 export interface RunningAgent {
@@ -70,21 +91,67 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(payload);
 }
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
+async function readBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buffer.byteLength;
-    if (size > 1024 * 1024) {
+    if (size > maxBytes) {
       throw new Error("Request body too large");
     }
     chunks.push(buffer);
   }
-  if (chunks.length === 0) {
+  return Buffer.concat(chunks);
+}
+
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  const body = await readBody(req, MAX_JSON_BODY_BYTES);
+  if (body.byteLength === 0) {
     return {};
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  return JSON.parse(body.toString("utf8"));
+}
+
+function queryValue(url: URL, name: string): string | undefined {
+  const value = url.searchParams.get(name)?.trim();
+  return value || undefined;
+}
+
+function queryInt(url: URL, name: string): number | undefined {
+  const raw = queryValue(url, name);
+  if (!raw) {
+    return undefined;
+  }
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+function requireQuery(url: URL, name: string): string {
+  const value = queryValue(url, name);
+  if (!value) {
+    throw new Error(`${name} is required`);
+  }
+  return value;
+}
+
+function readFileEncoding(url: URL): FileReadRequest["encoding"] {
+  const encoding = queryValue(url, "encoding");
+  if (encoding === "utf8" || encoding === "base64") {
+    return encoding;
+  }
+  return undefined;
+}
+
+function matchJobPath(pathname: string): { jobId: string; action?: string } | undefined {
+  const match = pathname.match(/^\/v1\/jobs\/([^/]+)(?:\/(logs|stop|wait))?$/);
+  if (!match?.[1]) {
+    return undefined;
+  }
+  return {
+    jobId: decodeURIComponent(match[1]),
+    action: match[2],
+  };
 }
 
 function startBeacon(beaconPort: number, payload: BeaconPayload): Socket {
@@ -139,12 +206,14 @@ function requireSession(
   sessions: ControlSessionStore,
   req: IncomingMessage,
   body?: unknown,
-): void {
-  const sessionId = readSessionId(req.headers, body);
+  url?: URL,
+): string {
+  const sessionId = readSessionId(req.headers, body, url?.searchParams.get("sessionId"));
   if (!sessionId) {
     throw missingSessionError();
   }
   sessions.require(sessionId);
+  return sessionId;
 }
 
 function readPairRequest(body: unknown): PairRequest {
@@ -255,6 +324,7 @@ export async function startAgent(options: StartAgentOptions): Promise<RunningAge
   const onFirstPair = options.onFirstPair ?? ((peer) => promptFirstConnection(peer));
   const sessions = new ControlSessionStore(options.deviceId);
   const inputQueue = new SerialQueue();
+  const jobs = new JobStore(options.dataDir ? path.join(options.dataDir, "jobs") : undefined);
 
   const server = createServer(async (req, res) => {
     try {
@@ -355,6 +425,114 @@ export async function startAgent(options: StartAgentOptions): Promise<RunningAge
         return;
       }
 
+      if (req.method === "POST" && url.pathname === "/v1/jobs") {
+        const body = (await readJson(req)) as StartJobRequest;
+        const sessionId = requireSession(sessions, req, body, url);
+        sendJson(res, 200, await jobs.start(body, sessionId));
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/v1/jobs") {
+        requireSession(sessions, req, undefined, url);
+        sendJson(res, 200, jobs.list());
+        return;
+      }
+
+      const jobPath = matchJobPath(url.pathname);
+      if (jobPath) {
+        requireSession(sessions, req, undefined, url);
+        if (req.method === "GET" && !jobPath.action) {
+          sendJson(res, 200, jobs.get(jobPath.jobId));
+          return;
+        }
+        if (req.method === "GET" && jobPath.action === "logs") {
+          const logsRequest: JobLogsRequest = {
+            stream: queryValue(url, "stream") as JobLogsRequest["stream"],
+            offset: queryInt(url, "offset"),
+            limit: queryInt(url, "limit"),
+            tailBytes: queryInt(url, "tailBytes"),
+          };
+          sendJson(res, 200, await jobs.logs(jobPath.jobId, logsRequest));
+          return;
+        }
+        if (req.method === "POST" && jobPath.action === "wait") {
+          const body = (await readJson(req)) as WaitJobRequest;
+          sendJson(res, 200, await jobs.wait(jobPath.jobId, body.timeoutMs));
+          return;
+        }
+        if (req.method === "POST" && jobPath.action === "stop") {
+          sendJson(res, 200, await jobs.stop(jobPath.jobId));
+          return;
+        }
+      }
+
+      if (req.method === "GET" && url.pathname === "/v1/files/stat") {
+        requireSession(sessions, req, undefined, url);
+        sendJson(res, 200, await statPath(requireQuery(url, "path")));
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/v1/files/list") {
+        requireSession(sessions, req, undefined, url);
+        sendJson(res, 200, await listDirectory(requireQuery(url, "path")));
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/v1/files/read") {
+        requireSession(sessions, req, undefined, url);
+        const request: FileReadRequest = {
+          path: requireQuery(url, "path"),
+          offset: queryInt(url, "offset"),
+          limit: queryInt(url, "limit"),
+          encoding: readFileEncoding(url),
+        };
+        sendJson(res, 200, await readFileChunk(request));
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/files/mkdir") {
+        const body = (await readJson(req)) as FileMkdirRequest;
+        requireSession(sessions, req, body, url);
+        sendJson(res, 200, await makeDirectory(body.path));
+        return;
+      }
+
+      if (req.method === "PUT" && url.pathname === "/v1/files/upload") {
+        requireSession(sessions, req, undefined, url);
+        const uploaded = await writeUploadedFile(
+          requireQuery(url, "path"),
+          await readBody(req, MAX_FILE_TRANSFER_BYTES),
+        );
+        sendJson(res, 200, uploaded);
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/v1/files/download") {
+        requireSession(sessions, req, undefined, url);
+        const download = await openDownload(requireQuery(url, "path"));
+        res.writeHead(200, {
+          "content-type": "application/octet-stream",
+          "content-length": download.stat.size,
+          "x-mpc-path": encodeURIComponent(download.stat.path),
+          "x-mpc-mtime": download.stat.mtime,
+        });
+        await pipeline(download.stream, res);
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/v1/processes") {
+        requireSession(sessions, req, undefined, url);
+        sendJson(res, 200, { processes: await listProcesses(queryValue(url, "query")) });
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/processes/kill") {
+        const body = (await readJson(req)) as KillProcessRequest;
+        requireSession(sessions, req, body, url);
+        sendJson(res, 200, await killProcess(body));
+        return;
+      }
+
       sendJson(res, 404, { error: "not found" });
     } catch (error) {
       if (error instanceof ControlSessionError) {
@@ -411,6 +589,7 @@ export async function startAgent(options: StartAgentOptions): Promise<RunningAge
   return {
     port,
     close: async () => {
+      await jobs.close();
       beacon?.close();
       bonjour?.unpublishAll();
       bonjour?.destroy();

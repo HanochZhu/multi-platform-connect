@@ -43,6 +43,22 @@ describe("agent server", () => {
       );
       assert.equal(result.stdout, "pong");
       assert.equal(result.exitCode, 0);
+      assert.equal(info.capabilities.jobs, true);
+      assert.equal(info.capabilities.files, true);
+      assert.equal(info.capabilities.processes, true);
+
+      const job = await client.startJob(
+        {
+          command: process.execPath,
+          args: ["-e", "process.stdout.write('job-ok')"],
+          shell: false,
+        },
+        session.sessionId,
+      );
+      const finished = await client.waitJob(job.jobId, 5_000, session.sessionId);
+      assert.equal(finished.exitCode, 0);
+      const logs = await client.jobLogs(job.jobId, { stream: "stdout" }, session.sessionId);
+      assert.equal(logs.text, "job-ok");
     } finally {
       await agent.close();
     }

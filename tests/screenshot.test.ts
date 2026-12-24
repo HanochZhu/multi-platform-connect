@@ -6,7 +6,8 @@ function isSkippableScreenshotError(message: string): boolean {
   return (
     message.includes("Screen Recording") ||
     message.includes("screencapture failed") ||
-    message.includes("No Linux screenshot tool")
+    message.includes("No Linux screenshot tool") ||
+    message.includes("PERM_DENIED")
   );
 }
 

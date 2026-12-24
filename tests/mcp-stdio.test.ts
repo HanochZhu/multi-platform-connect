@@ -73,7 +73,7 @@ describe("mcp stdio", () => {
   it("lists tools and returns devices over MCP", async () => {
     const child = spawn(process.execPath, ["bin/mpc.js", "mcp"], {
       stdio: ["pipe", "pipe", "pipe"],
-      env: { ...process.env, MPC_AGENT_PORT: "17992" },
+      env: { ...process.env, MPC_AGENT_PORT: "17992", MPC_NO_AUTO_UPDATE: "1" },
     });
     let stdout = "";
     child.stdout?.on("data", (chunk: Buffer) => {
@@ -109,6 +109,18 @@ describe("mcp stdio", () => {
         "end_control",
         "screenshot",
         "run_command",
+        "start_command",
+        "get_job",
+        "list_jobs",
+        "job_logs",
+        "wait_job",
+        "stop_job",
+        "read_file",
+        "list_dir",
+        "upload_file",
+        "download_file",
+        "list_processes",
+        "kill_process",
         "computer_observe",
         "computer_move",
         "computer_click",
@@ -139,9 +151,8 @@ describe("mcp stdio", () => {
         deviceId: local.id,
       });
       assert.equal(isToolError(secondControl), false);
-      const secondSession = parseToolJson<{ sessionId?: string }>(secondControl);
-      assert.ok(secondSession.sessionId);
-      assert.notEqual(secondSession.sessionId, firstSession.sessionId);
+      const reusedSession = parseToolJson<{ sessionId?: string }>(secondControl);
+      assert.equal(reusedSession.sessionId, firstSession.sessionId);
 
       const firstCommand = await callTool(child, () => stdout, 6, "run_command", {
         sessionId: firstSession.sessionId,
@@ -157,7 +168,7 @@ describe("mcp stdio", () => {
       assert.equal(firstResult.result?.stdout, "session-a");
 
       const secondCommand = await callTool(child, () => stdout, 7, "run_command", {
-        sessionId: secondSession.sessionId,
+        sessionId: firstSession.sessionId,
         command: process.execPath,
         args: ["-e", "process.stdout.write('session-b')"],
         shell: false,
@@ -166,7 +177,7 @@ describe("mcp stdio", () => {
         sessionId?: string;
         result?: { stdout?: string };
       }>(secondCommand);
-      assert.equal(secondResult.sessionId, secondSession.sessionId);
+      assert.equal(secondResult.sessionId, firstSession.sessionId);
       assert.equal(secondResult.result?.stdout, "session-b");
 
       const missing = await callTool(child, () => stdout, 8, "run_command", {

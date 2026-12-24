@@ -15,6 +15,14 @@ export class ControlSessionError extends Error {
   }
 }
 
+export class ControlSessionBusyError extends ControlSessionError {
+  constructor(session: ControlSession) {
+    const holder = session.controllerName || session.controllerId || "another controller";
+    super(`Device is already controlled by ${holder}`, 409);
+    this.name = "ControlSessionBusyError";
+  }
+}
+
 export function missingSessionError(): ControlSessionError {
   return new ControlSessionError("sessionId is required", 400);
 }
@@ -43,15 +51,19 @@ function trimmedString(value: unknown): string | undefined {
 export function readSessionId(
   headers: IncomingHttpHeaders,
   body?: unknown,
+  querySessionId?: string | null,
 ): string | undefined {
   const fromHeader = trimmedString(firstHeader(headers[CONTROL_SESSION_HEADER]));
   if (fromHeader) {
     return fromHeader;
   }
-  if (!body || typeof body !== "object") {
-    return undefined;
+  if (body && typeof body === "object") {
+    const fromBody = trimmedString((body as { sessionId?: unknown }).sessionId);
+    if (fromBody) {
+      return fromBody;
+    }
   }
-  return trimmedString((body as { sessionId?: unknown }).sessionId);
+  return trimmedString(querySessionId);
 }
 
 export class ControlSessionStore {
@@ -64,7 +76,13 @@ export class ControlSessionStore {
   ) {}
 
   create(controller: ControlSessionController = {}): ControlSession {
-    this.expire();
+    const active = this.active();
+    if (active) {
+      if (controller.id && active.controllerId === controller.id) {
+        return this.touch(active.sessionId);
+      }
+      throw new ControlSessionBusyError(active);
+    }
     const timestamp = this.timestamp();
     const session: ControlSession = {
       sessionId: randomUUID(),
@@ -76,6 +94,11 @@ export class ControlSessionStore {
     };
     this.sessions.set(session.sessionId, session);
     return session;
+  }
+
+  private active(): ControlSession | undefined {
+    this.expire();
+    return this.sessions.values().next().value;
   }
 
   get(sessionId: string): ControlSession | undefined {

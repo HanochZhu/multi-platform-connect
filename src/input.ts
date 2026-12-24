@@ -1,4 +1,5 @@
 import os from "node:os";
+import { agentDesktopAvailable, performAgentDesktopInput } from "./agent-desktop.js";
 import {
   getDisplayInfo,
   runDarwinHelper,
@@ -10,7 +11,7 @@ import type { DisplayInfo, InputRequest, InputResult } from "./protocol.js";
 
 function currentPoint(display: DisplayInfo, request: InputRequest): { x: number; y: number } {
   if (request.x === undefined || request.y === undefined) {
-    return display.cursor;
+    return toPoint(display, display.cursor.x, display.cursor.y, "pixel");
   }
   return toPoint(display, request.x, request.y, request.coordinateSpace ?? "pixel");
 }
@@ -142,8 +143,7 @@ async function runPlatform(command: Record<string, unknown>): Promise<Record<str
   }
 }
 
-export async function performInput(request: InputRequest): Promise<InputResult> {
-  const display = await getDisplayInfo();
+async function performNativeInput(request: InputRequest, display: DisplayInfo): Promise<void> {
   const space = request.coordinateSpace ?? "pixel";
 
   switch (request.action) {
@@ -217,7 +217,23 @@ export async function performInput(request: InputRequest): Promise<InputResult> 
     default:
       throw new Error(`Unknown action: ${request.action}`);
   }
+}
 
+async function dispatchInput(request: InputRequest, display: DisplayInfo): Promise<void> {
+  if (request.action === "type" || !agentDesktopAvailable()) {
+    await performNativeInput(request, display);
+    return;
+  }
+  try {
+    await performAgentDesktopInput(request, display);
+  } catch {
+    await performNativeInput(request, display);
+  }
+}
+
+export async function performInput(request: InputRequest): Promise<InputResult> {
+  const display = await getDisplayInfo();
+  await dispatchInput(request, display);
   return {
     ok: true,
     action: request.action,

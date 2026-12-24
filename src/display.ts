@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import os from "node:os";
+import { agentDesktopAvailable, getAgentDesktopDisplay } from "./agent-desktop.js";
 import type { DisplayInfo } from "./protocol.js";
 
 const DARWIN_HELPER = fileURLToPath(new URL("../helpers/darwin_input.py", import.meta.url));
@@ -144,10 +145,18 @@ function normalizeDisplay(raw: Record<string, unknown>): DisplayInfo {
   };
 }
 
-export async function getDisplayInfo(): Promise<DisplayInfo> {
+async function nativeDisplayInfo(): Promise<DisplayInfo> {
   switch (os.platform()) {
-    case "darwin":
-      return normalizeDisplay(await runDarwinHelper({ op: "display" }));
+    case "darwin": {
+      const display = normalizeDisplay(await runDarwinHelper({ op: "display" }));
+      return {
+        ...display,
+        cursor: {
+          x: display.cursor.x * display.scale,
+          y: display.cursor.y * display.scale,
+        },
+      };
+    }
     case "linux":
       return linuxDisplay();
     case "win32":
@@ -155,6 +164,30 @@ export async function getDisplayInfo(): Promise<DisplayInfo> {
     default:
       throw new Error(`Computer use is not supported on ${os.platform()}`);
   }
+}
+
+async function nativeCursor(): Promise<DisplayInfo["cursor"]> {
+  try {
+    return (await nativeDisplayInfo()).cursor;
+  } catch {
+    return { x: 0, y: 0 };
+  }
+}
+
+export async function getDisplayInfo(): Promise<DisplayInfo> {
+  if (agentDesktopAvailable()) {
+    try {
+      const desktop = await getAgentDesktopDisplay();
+      return {
+        ...desktop,
+        cursor: await nativeCursor(),
+        coordinateSpace: "pixel",
+      };
+    } catch {
+      // Fall back to the platform helper when agent-desktop cannot read displays.
+    }
+  }
+  return nativeDisplayInfo();
 }
 
 export function toPoint(

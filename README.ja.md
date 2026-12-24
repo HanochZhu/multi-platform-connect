@@ -36,14 +36,10 @@ Cursor / Agent                         Cursor / Agent
 
 - Node.js 20 以降
 - すべてのデバイスが同一 LAN にあり、互いのピアポートへ到達できること
-- スクリーンショットの依存関係:
-  - macOS: 標準の `screencapture`。ターミナルまたは Node に「画面収録」権限を付与してください
-  - Linux: `grim`、`gnome-screenshot`、`scrot`、ImageMagick の `import` のいずれかをインストール
-  - Windows: 標準の PowerShell
-- コンピュータ操作の依存関係:
-  - macOS: ターミナルまたは Node に「アクセシビリティ」権限を付与してください
-  - Linux: `xdotool` をインストール
-  - Windows: 標準の PowerShell
+- スクリーンショットとコンピュータ操作は、同梱の `agent-desktop` を優先します。macOS ではターミナルまたは Node に「画面収録」と「アクセシビリティ」権限を付与してください。
+- `agent-desktop` が使えない場合の代替:
+  - スクリーンショット: macOS は `screencapture`、Linux は `grim`、`gnome-screenshot`、`scrot`、ImageMagick の `import`、Windows は PowerShell
+  - コンピュータ操作: macOS は「アクセシビリティ」、Linux は `xdotool`、Windows は PowerShell
 
 ## ピアのインストール
 
@@ -52,6 +48,8 @@ LAN に参加する各マシンで、次の手順を実行します。インス�
 ### 1. リポジトリを取得して依存関係を入れる
 
 この README 先頭の[エージェント向けワンライナーインストール](#エージェント向けワンライナーインストール)をエージェントに貼り付けてください。クローン後、エージェントは `.cursor/skills/install-multi-platform-connect/SKILL.md` に従います。`npm install` のあと、リポジトリのルートで `npx mpc` を使ってコマンドを実行します。
+
+`npx mpc agent` または `npx mpc mcp` の起動時に、GitHub 上の `package.json` バージョンを確認します。GitHub の方が新しければ最新コードを取得し、必要なら依存関係を入れて再起動します。取得前に作業ツリーはクリーンである必要があります。`MPC_NO_AUTO_UPDATE=1` で確認を省略でき、`npx mpc update` ですぐに確認することもできます。
 
 ### 2. ピアを起動する
 
@@ -174,6 +172,18 @@ MCP は起動時にローカルピアを自動で動かします。そのマシ�
 | `end_control` | 制御セッションを終了 |
 | `screenshot` | `sessionId` に結び付いたピアの画面を取得して画像を返す |
 | `run_command` | `sessionId` に結び付いたピアでコマンドを実行し、コマンド引数、stdout、stderr、終了コード、所要時間を返す |
+| `start_command` | 長時間コマンドを開始し、すぐに `jobId` を返す |
+| `get_job` | バックグラウンドジョブの状態、pid、終了コードを取得 |
+| `list_jobs` | 対象ピアのバックグラウンドジョブを一覧 |
+| `job_logs` | 実行中でもオフセットまたは末尾からジョブログを読む |
+| `wait_job` | ジョブ終了、または待機タイムアウトまで待つ |
+| `stop_job` | バックグラウンドジョブとその子プロセスを停止 |
+| `read_file` | 大きなログや JSON 成果物を分割して読む |
+| `list_dir` | E2E 成果物フォルダなどリモートディレクトリを一覧 |
+| `upload_file` | 制御側のファイルまたはディレクトリを対象ピアへアップロード |
+| `download_file` | スクリーンショットやログを含むリモートのファイルまたはディレクトリを取得 |
+| `list_processes` | 対象ピアのプロセスを一覧し、名前やコマンドで絞り込める |
+| `kill_process` | 一覧で確認した pid のプロセスを停止 |
 | `computer_observe` | `sessionId` のリモート画面を取得し、表示サイズとカーソル位置を返す |
 | `computer_move` | `sessionId` に結び付いたピアのマウスを移動 |
 | `computer_click` | `sessionId` に結び付いたピアでクリック |
@@ -182,7 +192,7 @@ MCP は起動時にローカルピアを自動で動かします。そのマシ�
 | `computer_type` | `sessionId` に結び付いたピアで文字を入力 |
 | `computer_key` | `sessionId` に結び付いたピアでキーまたはショートカットを入力 |
 
-制御対話は `sessionId` で区別します。先に `list_devices`、続けて `create_control` または `select_device` を呼び出します。制御側は `sessionId` を受け取り、以降のスクリーンショット、コマンド、コンピュータ操作に同じ id を渡します。同じピアを同時に制御する場合でも、対話ごとに別のセッションを使います。
+制御対話は `sessionId` で区別します。先に `list_devices`、続けて `create_control` または `select_device` を呼び出します。制御側は `sessionId` を受け取り、以降のスクリーンショット、コマンド、コンピュータ操作に同じ id を渡します。1 台のマシンは同時に 1 つの制御セッションだけが操作できます。同じ制御側はそのセッションを再利用でき、別の制御側はセッション終了または期限切れまで拒否されます。
 
 ## よく使うコマンド
 
@@ -192,10 +202,13 @@ npx mpc agent                    # 対等な LAN ピアを起動
 npx mpc devices                  # LAN ピアを一覧
 npx mpc screenshot --device <id> # ピアの画面を取得
 npx mpc exec --device <id> -- uname -a
+npx mpc job start --device <id> -- npm test
+npx mpc get --device <id> --remote artifacts --local ./artifacts
 npx mpc token                    # このピアのトークンを表示
 npx mpc peer add <host:port>     # ピアを手動登録
 npx mpc access whitelist         # ホワイトリスト方式に変更
 npx mpc pair confirm <code>      # 初回接続コードを確認
+npx mpc update                   # GitHub に新しい版があれば最新を取得
 npm test                                    # テストを実行
 npm run typecheck                           # 型チェック
 ```

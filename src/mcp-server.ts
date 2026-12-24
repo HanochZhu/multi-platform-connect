@@ -1,3 +1,4 @@
+import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
@@ -9,6 +10,7 @@ import {
   type InputRequest,
   type ScreenshotResult,
 } from "./protocol.js";
+import { downloadPath, uploadPath } from "./transfer.js";
 
 export interface McpRuntime extends PeerRuntime {
   conversations: ControlConversationStore;
@@ -254,7 +256,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Create control session",
       description:
-        "Start a control conversation with a LAN device and return a sessionId. Call this once per conversation, then pass the same sessionId to screenshot, command, and computer-use tools so concurrent controllers stay isolated.",
+        "Start the only allowed control session on a LAN device and return a sessionId. A device can be controlled by one session at a time. Pass the same sessionId to later screenshot, command, and computer-use tools.",
       inputSchema: z.object({
         deviceId: z
           .string()
@@ -414,6 +416,289 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
           },
           result,
         });
+      }),
+  );
+
+  server.registerTool(
+    "start_command",
+    {
+      title: "Start background command",
+      description:
+        "Start a long-running command on the device bound to sessionId and return immediately with a jobId. Use get_job, job_logs, wait_job, and stop_job to follow it. Unlike run_command, this does not kill the process after 60 seconds.",
+      inputSchema: z.object({
+        sessionId: sessionIdSchema,
+        command: z.string().describe("Command or shell string to run"),
+        args: z
+          .array(z.string())
+          .optional()
+          .describe("Argument list. When provided, the command is executed without a shell unless shell=true"),
+        cwd: z.string().optional().describe("Working directory on the target device"),
+        timeoutMs: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Optional timeout in milliseconds. Omit to let the job run until it exits or is stopped."),
+        env: z.record(z.string(), z.string()).optional().describe("Extra environment variables"),
+        shell: z.boolean().optional().describe("Force shell execution"),
+      }),
+    },
+    async ({ sessionId, command, args, cwd, timeoutMs, env, shell }) =>
+      withSessionTool(runtime, sessionId, async (device) => {
+        const job = await runtime.registry.clientFor(device).startJob(
+          { command, args, cwd, timeoutMs, env, shell },
+          sessionId,
+        );
+        return textResult({ sessionId, device: summarize(device), job });
+      }),
+  );
+
+  server.registerTool(
+    "get_job",
+    {
+      title: "Get background job status",
+      description:
+        "Return status, pid, and exit code for a background job started with start_command.",
+      inputSchema: z.object({
+        sessionId: sessionIdSchema,
+        jobId: z.string().describe("jobId returned by start_command"),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ sessionId, jobId }) =>
+      withSessionTool(runtime, sessionId, async (device) => {
+        const job = await runtime.registry.clientFor(device).getJob(jobId, sessionId);
+        return textResult({ sessionId, device: summarize(device), job });
+      }),
+  );
+
+  server.registerTool(
+    "list_jobs",
+    {
+      title: "List background jobs",
+      description: "List background jobs on the device bound to sessionId.",
+      inputSchema: z.object({
+        sessionId: sessionIdSchema,
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ sessionId }) =>
+      withSessionTool(runtime, sessionId, async (device) => {
+        const result = await runtime.registry.clientFor(device).listJobs(sessionId);
+        return textResult({ sessionId, device: summarize(device), ...result });
+      }),
+  );
+
+  server.registerTool(
+    "job_logs",
+    {
+      title: "Read background job logs",
+      description:
+        "Read stdout, stderr, or combined logs for a background job. Use offset/nextOffset to follow output while the job is running, or tailBytes to fetch the last part of a long build or E2E log.",
+      inputSchema: z.object({
+        sessionId: sessionIdSchema,
+        jobId: z.string().describe("jobId returned by start_command"),
+        stream: z.enum(["stdout", "stderr", "combined"]).optional(),
+        offset: z.number().int().nonnegative().optional().describe("Byte offset to start reading from"),
+        limit: z.number().int().positive().optional().describe("Maximum bytes to return"),
+        tailBytes: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("If set, return the last N bytes instead of reading from offset"),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ sessionId, jobId, stream, offset, limit, tailBytes }) =>
+      withSessionTool(runtime, sessionId, async (device) => {
+        const logs = await runtime.registry.clientFor(device).jobLogs(
+          jobId,
+          { stream, offset, limit, tailBytes },
+          sessionId,
+        );
+        return textResult({ sessionId, device: summarize(device), logs });
+      }),
+  );
+
+  server.registerTool(
+    "wait_job",
+    {
+      title: "Wait for background job",
+      description:
+        "Wait until a background job exits or the wait timeout elapses. Returns the latest job status, including exitCode when the process has finished.",
+      inputSchema: z.object({
+        sessionId: sessionIdSchema,
+        jobId: z.string().describe("jobId returned by start_command"),
+        timeoutMs: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("How long to wait in milliseconds, default 30000, max 120000"),
+      }),
+    },
+    async ({ sessionId, jobId, timeoutMs }) =>
+      withSessionTool(runtime, sessionId, async (device) => {
+        const job = await runtime.registry
+          .clientFor(device)
+          .waitJob(jobId, timeoutMs ?? 30_000, sessionId);
+        return textResult({ sessionId, device: summarize(device), job });
+      }),
+  );
+
+  server.registerTool(
+    "stop_job",
+    {
+      title: "Stop background job",
+      description: "Stop a background job and its child processes, then return the latest job status.",
+      inputSchema: z.object({
+        sessionId: sessionIdSchema,
+        jobId: z.string().describe("jobId returned by start_command"),
+      }),
+    },
+    async ({ sessionId, jobId }) =>
+      withSessionTool(runtime, sessionId, async (device) => {
+        const job = await runtime.registry.clientFor(device).stopJob(jobId, sessionId);
+        return textResult({ sessionId, device: summarize(device), job });
+      }),
+  );
+
+  server.registerTool(
+    "read_file",
+    {
+      title: "Read remote file",
+      description:
+        "Read a chunk of a file on the device bound to sessionId. Use offset and limit for large logs or JSON artifacts instead of dumping the whole file through command stdout.",
+      inputSchema: z.object({
+        sessionId: sessionIdSchema,
+        path: z.string().describe("Absolute or relative path on the target device"),
+        offset: z.number().int().nonnegative().optional(),
+        limit: z.number().int().positive().optional(),
+        encoding: z.enum(["utf8", "base64"]).optional(),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ sessionId, path: filePath, offset, limit, encoding }) =>
+      withSessionTool(runtime, sessionId, async (device) => {
+        const file = await runtime.registry.clientFor(device).readFile(
+          { path: filePath, offset, limit, encoding },
+          sessionId,
+        );
+        return textResult({ sessionId, device: summarize(device), file });
+      }),
+  );
+
+  server.registerTool(
+    "list_dir",
+    {
+      title: "List remote directory",
+      description:
+        "List files in a directory on the device bound to sessionId, including E2E artifact folders.",
+      inputSchema: z.object({
+        sessionId: sessionIdSchema,
+        path: z.string().describe("Directory path on the target device"),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ sessionId, path: dirPath }) =>
+      withSessionTool(runtime, sessionId, async (device) => {
+        const listing = await runtime.registry.clientFor(device).listDir(dirPath, sessionId);
+        return textResult({ sessionId, device: summarize(device), listing });
+      }),
+  );
+
+  server.registerTool(
+    "upload_file",
+    {
+      title: "Upload file or directory",
+      description:
+        "Copy a local file or directory from this controller machine to the device bound to sessionId. Directories are uploaded recursively.",
+      inputSchema: z.object({
+        sessionId: sessionIdSchema,
+        localPath: z.string().describe("File or directory on the controller machine"),
+        remotePath: z.string().describe("Destination path on the target device"),
+      }),
+    },
+    async ({ sessionId, localPath, remotePath }) =>
+      withSessionTool(runtime, sessionId, async (device) => {
+        const result = await uploadPath(
+          runtime.registry.clientFor(device),
+          sessionId,
+          localPath,
+          remotePath,
+        );
+        return textResult({ sessionId, device: summarize(device), result });
+      }),
+  );
+
+  server.registerTool(
+    "download_file",
+    {
+      title: "Download file or directory",
+      description:
+        "Copy a remote file or directory from the device bound to sessionId onto this controller machine. Directories are downloaded recursively so screenshots, failure images, and logs can be retrieved as files.",
+      inputSchema: z.object({
+        sessionId: sessionIdSchema,
+        remotePath: z.string().describe("File or directory on the target device"),
+        localPath: z
+          .string()
+          .optional()
+          .describe("Destination on the controller machine. Defaults to ./mpc-downloads/<name>"),
+      }),
+    },
+    async ({ sessionId, remotePath, localPath }) =>
+      withSessionTool(runtime, sessionId, async (device) => {
+        const destination =
+          localPath?.trim() || path.resolve("mpc-downloads", path.basename(remotePath));
+        const result = await downloadPath(
+          runtime.registry.clientFor(device),
+          sessionId,
+          remotePath,
+          destination,
+        );
+        return textResult({ sessionId, device: summarize(device), result });
+      }),
+  );
+
+  server.registerTool(
+    "list_processes",
+    {
+      title: "List remote processes",
+      description:
+        "List processes on the device bound to sessionId. Use query to filter by name or command line before stopping leftover test processes.",
+      inputSchema: z.object({
+        sessionId: sessionIdSchema,
+        query: z.string().optional().describe("Optional case-insensitive filter for name or command"),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ sessionId, query }) =>
+      withSessionTool(runtime, sessionId, async (device) => {
+        const result = await runtime.registry.clientFor(device).listProcesses(query, sessionId);
+        return textResult({ sessionId, device: summarize(device), ...result });
+      }),
+  );
+
+  server.registerTool(
+    "kill_process",
+    {
+      title: "Kill remote process",
+      description:
+        "Stop a process on the device bound to sessionId. List processes first and pass the exact pid so existing sessions are left alone. tree defaults to true.",
+      inputSchema: z.object({
+        sessionId: sessionIdSchema,
+        pid: z.number().int().positive().describe("Process id from list_processes"),
+        tree: z.boolean().optional().describe("Also stop child processes. Default true."),
+        force: z.boolean().optional().describe("Force kill if the process ignores a graceful stop"),
+      }),
+    },
+    async ({ sessionId, pid, tree, force }) =>
+      withSessionTool(runtime, sessionId, async (device) => {
+        const result = await runtime.registry
+          .clientFor(device)
+          .killProcess({ pid, tree, force }, sessionId);
+        return textResult({ sessionId, device: summarize(device), result });
       }),
   );
 

@@ -36,14 +36,10 @@ Cursor / Agent                         Cursor / Agent
 
 - Node.js 20 or later
 - All devices on the same LAN, with access to each other's peer port
-- Screenshot dependencies:
-  - macOS: built-in `screencapture`; grant Screen Recording permission to the terminal or Node
-  - Linux: install one of `grim`, `gnome-screenshot`, `scrot`, or ImageMagick `import`
-  - Windows: built-in PowerShell
-- Computer-use dependencies:
-  - macOS: grant Accessibility permission to the terminal or Node
-  - Linux: install `xdotool`
-  - Windows: built-in PowerShell
+- Screenshot and computer use prefer the bundled `agent-desktop` binary. Grant Screen Recording and Accessibility permission to the terminal or Node on macOS.
+- Native fallbacks if `agent-desktop` is unavailable:
+  - Screenshot: macOS `screencapture`; Linux `grim`, `gnome-screenshot`, `scrot`, or ImageMagick `import`; Windows PowerShell
+  - Computer use: macOS Accessibility; Linux `xdotool`; Windows PowerShell
 
 ## Install a peer
 
@@ -52,6 +48,8 @@ Follow these steps on every machine that should join the LAN. Each machine uses 
 ### 1. Clone the repo and install dependencies
 
 Paste the [one-line install for agents](#one-line-install-for-agents) at the top of this README to Cursor or another agent. After clone, the agent follows `.cursor/skills/install-multi-platform-connect/SKILL.md`. After `npm install`, run commands from the repository root with `npx mpc`.
+
+When `npx mpc agent` or `npx mpc mcp` starts, this clone checks GitHub for a newer `package.json` version. If GitHub is newer, it pulls the latest remote code, installs dependencies when needed, and restarts. The working tree must be clean for that pull. Set `MPC_NO_AUTO_UPDATE=1` to skip the check, or run `npx mpc update` to check immediately.
 
 ### 2. Start the peer
 
@@ -174,6 +172,18 @@ MCP starts the local peer automatically. If a peer is already running on that ma
 | `end_control` | End a control session |
 | `screenshot` | Capture the screen of the device bound to `sessionId` and return the image |
 | `run_command` | Run a command on the device bound to `sessionId` and return the command parameters, stdout, stderr, exit code, and duration |
+| `start_command` | Start a long-running command and return a `jobId` immediately |
+| `get_job` | Query background job status, pid, and exit code |
+| `list_jobs` | List background jobs on the target device |
+| `job_logs` | Read job logs by offset or from the tail while the job is still running |
+| `wait_job` | Wait for a background job to finish or for the wait timeout |
+| `stop_job` | Stop a background job and its child processes |
+| `read_file` | Read a chunk of a remote file, including large logs and JSON artifacts |
+| `list_dir` | List a remote directory such as an E2E artifact folder |
+| `upload_file` | Upload a local file or directory to the target device |
+| `download_file` | Download a remote file or directory, including screenshots and logs |
+| `list_processes` | List processes on the target device, optionally filtered by name or command |
+| `kill_process` | Stop a chosen process by pid after listing and confirming it |
 | `computer_observe` | Capture the remote screen for `sessionId` and return display size plus cursor position |
 | `computer_move` | Move the mouse on the device bound to `sessionId` |
 | `computer_click` | Click on the device bound to `sessionId` |
@@ -182,7 +192,7 @@ MCP starts the local peer automatically. If a peer is already running on that ma
 | `computer_type` | Type text on the device bound to `sessionId` |
 | `computer_key` | Press a key or shortcut on the device bound to `sessionId` |
 
-Each control conversation is identified by a `sessionId`. Call `list_devices`, then `create_control` or `select_device`. The controller receives a `sessionId` and must pass that same id to later screenshot, command, and computer-use tools. Concurrent conversations keep separate sessions, even when they target the same peer.
+Each control conversation is identified by a `sessionId`. Call `list_devices`, then `create_control` or `select_device`. The controller receives a `sessionId` and must pass that same id to later screenshot, command, and computer-use tools. A machine can be controlled by only one live session at a time. The same controller can reclaim that session; another controller is rejected until the session ends or expires.
 
 ## Common commands
 
@@ -192,10 +202,13 @@ npx mpc agent                    # Start an equal LAN peer
 npx mpc devices                  # List LAN peers
 npx mpc screenshot --device <id> # Capture a peer screen
 npx mpc exec --device <id> -- uname -a
+npx mpc job start --device <id> -- npm test
+npx mpc get --device <id> --remote artifacts --local ./artifacts
 npx mpc token                    # Print this peer token
 npx mpc peer add <host:port>     # Register a peer manually
 npx mpc access whitelist         # Require whitelist pairing
 npx mpc pair confirm <code>      # Confirm a first-connection code
+npx mpc update                   # Pull a newer GitHub version if one exists
 npm test                                    # Run tests
 npm run typecheck                           # Type-check
 ```

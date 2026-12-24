@@ -17,20 +17,24 @@ function echoExec(marker: string): {
 }
 
 describe("control sessions", () => {
-  it("issues a distinct session id for each control conversation", () => {
+  it("allows only one live control session on a device", () => {
     const store = new ControlSessionStore("device-1");
     const first = store.create({ id: "controller-a", name: "chat-a" });
-    const second = store.create({ id: "controller-a", name: "chat-a" });
-    const third = store.create({ id: "controller-b", name: "chat-b" });
 
-    assert.notEqual(first.sessionId, second.sessionId);
-    assert.notEqual(second.sessionId, third.sessionId);
-    assert.equal(store.list().length, 3);
+    assert.equal(store.list().length, 1);
     assert.equal(store.require(first.sessionId).controllerName, "chat-a");
+    assert.throws(
+      () => store.create({ id: "controller-b", name: "chat-b" }),
+      /already controlled/,
+    );
+
+    const reused = store.create({ id: "controller-a", name: "chat-a" });
+    assert.equal(reused.sessionId, first.sessionId);
+
     assert.equal(store.end(first.sessionId), true);
-    assert.equal(store.get(first.sessionId), undefined);
-    assert.equal(store.get(second.sessionId)?.sessionId, second.sessionId);
-    assert.equal(store.get(third.sessionId)?.sessionId, third.sessionId);
+    const second = store.create({ id: "controller-b", name: "chat-b" });
+    assert.notEqual(second.sessionId, first.sessionId);
+    assert.equal(store.list().length, 1);
   });
 
   it("expires idle sessions", () => {
@@ -81,21 +85,20 @@ describe("control sessions", () => {
 
     try {
       const first = await client.createControlSession();
-      const second = await other.createControlSession();
-      const sameController = await client.createControlSession();
       assert.equal(first.ok, true);
       assert.ok(first.sessionId);
-      assert.notEqual(first.sessionId, second.sessionId);
-      assert.notEqual(first.sessionId, sameController.sessionId);
       assert.equal(first.deviceId, "device-session");
 
+      const reused = await client.createControlSession();
+      assert.equal(reused.sessionId, first.sessionId);
+      await assert.rejects(() => other.createControlSession(), /already controlled/);
+
       const listed = await client.listControlSessions();
-      assert.equal(listed.sessions.length, 3);
+      assert.equal(listed.sessions.length, 1);
+      assert.equal(listed.sessions[0]?.controllerId, "controller-1");
 
       const result = await client.exec(echoExec("session-ok"), undefined, first.sessionId);
       assert.equal(result.stdout, "session-ok");
-      const otherResult = await other.exec(echoExec("other-ok"), undefined, second.sessionId);
-      assert.equal(otherResult.stdout, "other-ok");
 
       await assert.rejects(() => client.exec(echoExec("no-session")), /sessionId is required/);
       await assert.rejects(
@@ -109,14 +112,9 @@ describe("control sessions", () => {
         /Unknown or expired control session/,
       );
 
+      const second = await other.createControlSession();
       const remaining = await other.exec(echoExec("still-open"), undefined, second.sessionId);
       assert.equal(remaining.stdout, "still-open");
-      const sameControllerResult = await client.exec(
-        echoExec("same-controller"),
-        undefined,
-        sameController.sessionId,
-      );
-      assert.equal(sameControllerResult.stdout, "same-controller");
     } finally {
       await agent.close();
     }

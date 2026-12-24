@@ -45,6 +45,8 @@ npm install
 
 Work from the repository root for every later command. After install, the short command is `npx mpc`.
 
+Starting `npx mpc agent` or `npx mpc mcp` checks GitHub for a newer version and pulls the latest remote code when one exists. Keep the clone clean so that update can fast-forward. Set `MPC_NO_AUTO_UPDATE=1` to skip the check.
+
 The first connection between two machines does not need a shared token. Each peer keeps its own token in `~/.multi-platform-connect/config.json` (`%USERPROFILE%\.multi-platform-connect\config.json` on Windows).
 
 Check `accessMode` in that config:
@@ -129,5 +131,5 @@ Return:
 - Whether MCP is configured
 - Whether `devices` shows authorized peers
 - Any permission or firewall action the user still must do
-- That later tests use `list_devices`, `create_control` or `select_device` to get a `sessionId`, then `screenshot`, `run_command`, and the `computer_*` tools with that `sessionId`
+- That later tests use `list_devices`, `create_control` or `select_device` to get a `sessionId`, then `screenshot`, `run_command`, `start_command`, file transfer, process tools, and the `computer_*` tools with that `sessionId`
 - The current `accessMode`, and that whitelist mode needs a matching 6-digit code on both machines

@@ -31,5 +31,6 @@ describe("mpc cli", () => {
     assert.match(result.stderr, /multi-platform-connect \(mpc\)/);
     assert.match(result.stderr, /mpc agent/);
     assert.match(result.stderr, /mpc devices/);
+    assert.match(result.stderr, /mpc update/);
   });
 });

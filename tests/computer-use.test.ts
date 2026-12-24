@@ -7,7 +7,11 @@ import { performInput } from "../src/input.js";
 import { captureScreenshot } from "../src/screenshot.js";
 
 function isSkippableInputError(message: string): boolean {
-  return message.includes("Accessibility") || message.includes("not permitted");
+  return (
+    message.includes("Accessibility") ||
+    message.includes("not permitted") ||
+    message.includes("PERM_DENIED")
+  );
 }
 
 describe("computer use", () => {
@@ -58,7 +62,6 @@ describe("computer use", () => {
         action: "move",
         x: display.cursor.x,
         y: display.cursor.y,
-        coordinateSpace: "point",
       });
       assert.equal(result.ok, true);
       assert.equal(result.action, "move");
