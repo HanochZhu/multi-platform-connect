@@ -3,11 +3,13 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
+import type { AgentClient } from "./client.js";
 import { loadConfig, loadStoredConfig, saveConfig } from "./config.js";
 import { createMcpServer, startMcpRuntime } from "./mcp-server.js";
 import { preferredLanAddress } from "./net.js";
 import { confirmPendingPair, pairingStores } from "./pairing.js";
 import { startPeer, type PeerRuntime } from "./peer.js";
+import type { DeviceRecord } from "./protocol.js";
 
 function printHelp(): void {
   console.error(`multi-platform-connect (mpc)
@@ -47,12 +49,27 @@ function onShutdown(close: () => Promise<void>): void {
   process.on("SIGTERM", () => void shutdown());
 }
 
-async function withControlSession<T>(run: (runtime: PeerRuntime) => Promise<T>): Promise<T> {
+async function withPeerRuntime<T>(run: (runtime: PeerRuntime) => Promise<T>): Promise<T> {
   const runtime = await startPeer({ startLocalAgent: false, waitMs: 1_500 });
   try {
     return await run(runtime);
   } finally {
     await runtime.close();
+  }
+}
+
+async function withRemoteControl<T>(
+  runtime: PeerRuntime,
+  deviceId: string | undefined,
+  run: (device: DeviceRecord, client: AgentClient, sessionId: string) => Promise<T>,
+): Promise<T> {
+  const device = runtime.registry.resolve(deviceId);
+  const client = runtime.registry.clientFor(device);
+  const session = await client.createControlSession();
+  try {
+    return await run(device, client, session.sessionId);
+  } finally {
+    await client.endControlSession(session.sessionId).catch(() => undefined);
   }
 }
 
@@ -99,7 +116,7 @@ async function runAgent(argv: string[]): Promise<void> {
 }
 
 async function runDevices(): Promise<void> {
-  await withControlSession(async (runtime) => {
+  await withPeerRuntime(async (runtime) => {
     writeJson(runtime.registry.list());
   });
 }
@@ -112,21 +129,23 @@ async function runScreenshot(argv: string[]): Promise<void> {
       out: { type: "string" },
     },
   });
-  await withControlSession(async (runtime) => {
-    const device = runtime.registry.resolve(values.device);
-    const shot = await runtime.registry.clientFor(device).screenshot();
-    const extension = shot.mimeType === "image/jpeg" ? "jpg" : "png";
-    const outPath = path.resolve(values.out ?? `mpc-screenshot.${extension}`);
-    await writeFile(outPath, Buffer.from(shot.data, "base64"));
-    writeJson({
-      deviceId: device.id,
-      name: device.name,
-      platform: device.platform,
-      mimeType: shot.mimeType,
-      width: shot.width,
-      height: shot.height,
-      bytes: shot.bytes,
-      path: outPath,
+  await withPeerRuntime(async (runtime) => {
+    await withRemoteControl(runtime, values.device, async (device, client, sessionId) => {
+      const shot = await client.screenshot(20_000, sessionId);
+      const extension = shot.mimeType === "image/jpeg" ? "jpg" : "png";
+      const outPath = path.resolve(values.out ?? `mpc-screenshot.${extension}`);
+      await writeFile(outPath, Buffer.from(shot.data, "base64"));
+      writeJson({
+        sessionId,
+        deviceId: device.id,
+        name: device.name,
+        platform: device.platform,
+        mimeType: shot.mimeType,
+        width: shot.width,
+        height: shot.height,
+        bytes: shot.bytes,
+        path: outPath,
+      });
     });
   });
 }
@@ -150,26 +169,32 @@ async function runExec(argv: string[]): Promise<void> {
     throw new Error("Usage: mpc exec [--device id] -- <command> [args...]");
   }
 
-  await withControlSession(async (runtime) => {
-    const device = runtime.registry.resolve(values.device);
-    const result = await runtime.registry.clientFor(device).exec({
-      command,
-      args,
-      cwd: values.cwd,
-      timeoutMs: values.timeout ? Number(values.timeout) : undefined,
-      shell: commandArgs.length === 0,
+  await withPeerRuntime(async (runtime) => {
+    await withRemoteControl(runtime, values.device, async (device, client, sessionId) => {
+      const result = await client.exec(
+        {
+          command,
+          args,
+          cwd: values.cwd,
+          timeoutMs: values.timeout ? Number(values.timeout) : undefined,
+          shell: commandArgs.length === 0,
+        },
+        undefined,
+        sessionId,
+      );
+      writeJson({
+        sessionId,
+        device: {
+          id: device.id,
+          name: device.name,
+          platform: device.platform,
+        },
+        result,
+      });
+      if (result.exitCode && result.exitCode !== 0) {
+        process.exitCode = result.exitCode;
+      }
     });
-    writeJson({
-      device: {
-        id: device.id,
-        name: device.name,
-        platform: device.platform,
-      },
-      result,
-    });
-    if (result.exitCode && result.exitCode !== 0) {
-      process.exitCode = result.exitCode;
-    }
   });
 }
 

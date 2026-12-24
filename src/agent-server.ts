@@ -3,6 +3,14 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { Bonjour } from "bonjour-service";
 import { isAuthorized } from "./auth.js";
 import { runCommand } from "./command.js";
+import {
+  ControlSessionError,
+  ControlSessionStore,
+  SerialQueue,
+  missingSessionError,
+  readSessionId,
+  unknownSessionError,
+} from "./control-session.js";
 import { collectDeviceInfo } from "./device-info.js";
 import { getDisplayInfo } from "./display.js";
 import { performInput } from "./input.js";
@@ -27,8 +35,12 @@ import {
   type AccessMode,
   type AgentOptions,
   type BeaconPayload,
+  type CreateControlSessionRequest,
+  type CreateControlSessionResult,
+  type EndControlSessionResult,
   type ExecRequest,
   type InputRequest,
+  type ListControlSessionsResult,
   type PairPendingResult,
   type PairRequest,
   type PairResult,
@@ -109,6 +121,30 @@ function closeServer(server: ReturnType<typeof createServer>): Promise<void> {
   return new Promise((resolve, reject) => {
     server.close((error) => (error ? reject(error) : resolve()));
   });
+}
+
+function readCreateControlRequest(body: unknown): CreateControlSessionRequest {
+  if (!body || typeof body !== "object") {
+    return {};
+  }
+  const value = body as Partial<CreateControlSessionRequest>;
+  return {
+    controllerId: typeof value.controllerId === "string" ? value.controllerId.trim() : undefined,
+    controllerName:
+      typeof value.controllerName === "string" ? value.controllerName.trim() : undefined,
+  };
+}
+
+function requireSession(
+  sessions: ControlSessionStore,
+  req: IncomingMessage,
+  body?: unknown,
+): void {
+  const sessionId = readSessionId(req.headers, body);
+  if (!sessionId) {
+    throw missingSessionError();
+  }
+  sessions.require(sessionId);
 }
 
 function readPairRequest(body: unknown): PairRequest {
@@ -217,6 +253,8 @@ export async function startAgent(options: StartAgentOptions): Promise<RunningAge
   const pairingStore = options.pairingStore ?? memoryPairingStore();
   const pendingStore = options.pendingStore ?? memoryPendingStore();
   const onFirstPair = options.onFirstPair ?? ((peer) => promptFirstConnection(peer));
+  const sessions = new ControlSessionStore(options.deviceId);
+  const inputQueue = new SerialQueue();
 
   const server = createServer(async (req, res) => {
     try {
@@ -252,7 +290,45 @@ export async function startAgent(options: StartAgentOptions): Promise<RunningAge
         return;
       }
 
+      if (req.method === "POST" && url.pathname === "/v1/control/sessions") {
+        const request = readCreateControlRequest(await readJson(req));
+        const created = sessions.create({
+          id: request.controllerId,
+          name: request.controllerName,
+        });
+        const result: CreateControlSessionResult = {
+          ok: true,
+          sessionId: created.sessionId,
+          deviceId: options.deviceId,
+          deviceName: options.deviceName,
+          createdAt: created.createdAt,
+        };
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/v1/control/sessions") {
+        const result: ListControlSessionsResult = { sessions: sessions.list() };
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/control/end") {
+        const body = (await readJson(req)) as { sessionId?: string };
+        const sessionId = readSessionId(req.headers, body);
+        if (!sessionId) {
+          throw missingSessionError();
+        }
+        if (!sessions.end(sessionId)) {
+          throw unknownSessionError(sessionId);
+        }
+        const result: EndControlSessionResult = { ok: true, sessionId };
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (req.method === "POST" && url.pathname === "/v1/screenshot") {
+        requireSession(sessions, req);
         const shot = await captureScreenshot();
         sendJson(res, 200, shot);
         return;
@@ -260,24 +336,31 @@ export async function startAgent(options: StartAgentOptions): Promise<RunningAge
 
       if (req.method === "POST" && url.pathname === "/v1/exec") {
         const body = (await readJson(req)) as ExecRequest;
+        requireSession(sessions, req, body);
         const result = await runCommand(body);
         sendJson(res, 200, result);
         return;
       }
 
       if (req.method === "GET" && url.pathname === "/v1/display") {
+        requireSession(sessions, req);
         sendJson(res, 200, await getDisplayInfo());
         return;
       }
 
       if (req.method === "POST" && url.pathname === "/v1/input") {
         const body = (await readJson(req)) as InputRequest;
-        sendJson(res, 200, await performInput(body));
+        requireSession(sessions, req, body);
+        sendJson(res, 200, await inputQueue.run(() => performInput(body)));
         return;
       }
 
       sendJson(res, 404, { error: "not found" });
     } catch (error) {
+      if (error instanceof ControlSessionError) {
+        sendJson(res, error.status, { error: error.message });
+        return;
+      }
       sendJson(res, 500, {
         error: error instanceof Error ? error.message : String(error),
       });

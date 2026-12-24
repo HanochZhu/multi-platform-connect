@@ -31,11 +31,16 @@ describe("agent server", () => {
 
       await assert.rejects(() => stranger.info(), /unauthorized/);
 
-      const result = await client.exec({
-        command: process.execPath,
-        args: ["-e", "process.stdout.write('pong')"],
-        shell: false,
-      });
+      const session = await client.createControlSession();
+      const result = await client.exec(
+        {
+          command: process.execPath,
+          args: ["-e", "process.stdout.write('pong')"],
+          shell: false,
+        },
+        undefined,
+        session.sessionId,
+      );
       assert.equal(result.stdout, "pong");
       assert.equal(result.exitCode, 0);
     } finally {

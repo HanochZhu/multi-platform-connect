@@ -1,6 +1,6 @@
 {
   "name": "multi-platform-connect",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "LAN MCP toolkit for agent-driven cross-platform testing",
   "type": "module",
   "bin": {

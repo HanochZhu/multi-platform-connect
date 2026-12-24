@@ -129,5 +129,5 @@ Return:
 - Whether MCP is configured
 - Whether `devices` shows authorized peers
 - Any permission or firewall action the user still must do
-- That later tests use `list_devices`, `select_device`, `screenshot`, `run_command`, and the `computer_*` tools
+- That later tests use `list_devices`, `create_control` or `select_device` to get a `sessionId`, then `screenshot`, `run_command`, and the `computer_*` tools with that `sessionId`
 - The current `accessMode`, and that whitelist mode needs a matching 6-digit code on both machines

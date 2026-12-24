@@ -167,19 +167,22 @@ MCP 启动时会自动运行本机节点。若本机已经单独启动了节点�
 | --- | --- |
 | `list_devices` | 列出局域网节点，含系统、架构、地址、在线状态和能力 |
 | `get_device` | 查看单个节点详情 |
-| `select_device` | 选定后续测试节点 |
+| `create_control` | 创建一次控制对话，并向控制者返回 `sessionId` |
+| `select_device` | 选定节点并创建控制会话，返回该会话的 `sessionId` |
 | `get_selected_device` | 查看当前选中的节点 |
-| `screenshot` | 截取目标节点屏幕并返回图片 |
-| `run_command` | 在目标节点执行命令，返回命令参数、stdout、stderr、退出码和耗时 |
-| `computer_observe` | 截取远端屏幕，并返回显示尺寸和光标位置 |
-| `computer_move` | 移动目标节点鼠标 |
-| `computer_click` | 在目标节点点击 |
-| `computer_drag` | 在目标节点拖拽 |
-| `computer_scroll` | 在目标节点滚动 |
-| `computer_type` | 在目标节点输入文字 |
-| `computer_key` | 在目标节点按键或快捷键 |
+| `list_controls` | 列出本控制端已创建的控制会话 |
+| `end_control` | 结束一次控制会话 |
+| `screenshot` | 截取 `sessionId` 绑定节点的屏幕并返回图片 |
+| `run_command` | 在 `sessionId` 绑定的节点执行命令，返回命令参数、stdout、stderr、退出码和耗时 |
+| `computer_observe` | 截取 `sessionId` 对应远端屏幕，并返回显示尺寸和光标位置 |
+| `computer_move` | 移动 `sessionId` 绑定节点的鼠标 |
+| `computer_click` | 在 `sessionId` 绑定节点点击 |
+| `computer_drag` | 在 `sessionId` 绑定节点拖拽 |
+| `computer_scroll` | 在 `sessionId` 绑定节点滚动 |
+| `computer_type` | 在 `sessionId` 绑定节点输入文字 |
+| `computer_key` | 在 `sessionId` 绑定节点按键或快捷键 |
 
-多个节点同时在线时，先 `list_devices`，再 `select_device`。只有一个可用节点时，截屏、命令和键鼠操作会落到那一台。
+每一次控制对话都用 `sessionId` 区分。先 `list_devices`，再 `create_control` 或 `select_device`。控制者会拿到一个 `sessionId`，后续截屏、命令和键鼠操作都要带上同一个 id。多个对话即使控制同一台节点，也各自使用自己的会话。
 
 ## 常用命令
 

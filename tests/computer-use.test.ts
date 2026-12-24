@@ -41,9 +41,11 @@ describe("computer use", () => {
     try {
       const info = await client.info();
       assert.equal(info.capabilities.computerUse, true);
-      const display = await client.display();
+      const session = await client.createControlSession();
+      const display = await client.display(5_000, session.sessionId);
       assert.ok(display.pixelWidth > 0);
       await assert.rejects(() => stranger.display(), /unauthorized/);
+      await client.endControlSession(session.sessionId);
     } finally {
       await agent.close();
     }

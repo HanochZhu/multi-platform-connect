@@ -1,11 +1,15 @@
+import { CONTROL_SESSION_HEADER } from "./control-session.js";
 import { deviceUrl } from "./net.js";
 import type {
+  CreateControlSessionResult,
   DeviceInfo,
   DisplayInfo,
+  EndControlSessionResult,
   ExecRequest,
   ExecResult,
   InputRequest,
   InputResult,
+  ListControlSessionsResult,
   PairPendingResult,
   PairResult,
   ScreenshotResult,
@@ -43,6 +47,7 @@ interface RequestOptions {
   timeoutMs: number;
   auth: boolean;
   body?: unknown;
+  sessionId?: string;
 }
 
 export class AgentClient {
@@ -96,37 +101,75 @@ export class AgentClient {
     return this.json<DeviceInfo>("/v1/info", { method: "GET", timeoutMs, auth: true });
   }
 
-  async screenshot(timeoutMs = 20_000): Promise<ScreenshotResult> {
-    return this.json<ScreenshotResult>("/v1/screenshot", {
+  async createControlSession(timeoutMs = 5_000): Promise<CreateControlSessionResult> {
+    return this.json<CreateControlSessionResult>("/v1/control/sessions", {
       method: "POST",
       timeoutMs,
       auth: true,
+      body: {
+        controllerId: this.identity?.deviceId,
+        controllerName: this.identity?.deviceName,
+      },
     });
   }
 
-  async exec(request: ExecRequest, timeoutMs?: number): Promise<ExecResult> {
-    const wait = timeoutMs ?? (request.timeoutMs ?? 60_000) + 5_000;
-    return this.json<ExecResult>("/v1/exec", {
-      method: "POST",
-      timeoutMs: wait,
-      auth: true,
-      body: request,
-    });
-  }
-
-  async display(timeoutMs = 5_000): Promise<DisplayInfo> {
-    return this.json<DisplayInfo>("/v1/display", {
+  async listControlSessions(timeoutMs = 5_000): Promise<ListControlSessionsResult> {
+    return this.json<ListControlSessionsResult>("/v1/control/sessions", {
       method: "GET",
       timeoutMs,
       auth: true,
     });
   }
 
-  async input(request: InputRequest, timeoutMs = 15_000): Promise<InputResult> {
+  async endControlSession(sessionId: string, timeoutMs = 5_000): Promise<EndControlSessionResult> {
+    return this.json<EndControlSessionResult>("/v1/control/end", {
+      method: "POST",
+      timeoutMs,
+      auth: true,
+      sessionId,
+      body: { sessionId },
+    });
+  }
+
+  async screenshot(timeoutMs = 20_000, sessionId?: string): Promise<ScreenshotResult> {
+    return this.json<ScreenshotResult>("/v1/screenshot", {
+      method: "POST",
+      timeoutMs,
+      auth: true,
+      sessionId,
+    });
+  }
+
+  async exec(request: ExecRequest, timeoutMs?: number, sessionId?: string): Promise<ExecResult> {
+    const wait = timeoutMs ?? (request.timeoutMs ?? 60_000) + 5_000;
+    return this.json<ExecResult>("/v1/exec", {
+      method: "POST",
+      timeoutMs: wait,
+      auth: true,
+      sessionId,
+      body: request,
+    });
+  }
+
+  async display(timeoutMs = 5_000, sessionId?: string): Promise<DisplayInfo> {
+    return this.json<DisplayInfo>("/v1/display", {
+      method: "GET",
+      timeoutMs,
+      auth: true,
+      sessionId,
+    });
+  }
+
+  async input(
+    request: InputRequest,
+    timeoutMs = 15_000,
+    sessionId?: string,
+  ): Promise<InputResult> {
     return this.json<InputResult>("/v1/input", {
       method: "POST",
       timeoutMs,
       auth: true,
+      sessionId,
       body: request,
     });
   }
@@ -149,6 +192,7 @@ export class AgentClient {
         headers: {
           ...(options.auth ? { authorization: `Bearer ${this.token}` } : {}),
           ...(options.body ? { "content-type": "application/json" } : {}),
+          ...(options.sessionId ? { [CONTROL_SESSION_HEADER]: options.sessionId } : {}),
         },
         body: options.body ? JSON.stringify(options.body) : undefined,
         signal: controller.signal,

@@ -44,6 +44,31 @@ function firstText(response: Record<string, unknown>): string | undefined {
   return content?.[0]?.text;
 }
 
+function isToolError(response: Record<string, unknown>): boolean {
+  return (response.result as { isError?: boolean } | undefined)?.isError === true;
+}
+
+function parseToolJson<T>(response: Record<string, unknown>): T {
+  return JSON.parse(firstText(response) ?? "{}") as T;
+}
+
+async function callTool(
+  child: ReturnType<typeof spawn>,
+  getStdout: () => string,
+  id: number,
+  name: string,
+  args: Record<string, unknown> = {},
+  timeoutMs = 20_000,
+): Promise<Record<string, unknown>> {
+  send(child, {
+    jsonrpc: "2.0",
+    id,
+    method: "tools/call",
+    params: { name, arguments: args },
+  });
+  return waitForId(getStdout, id, timeoutMs);
+}
+
 describe("mcp stdio", () => {
   it("lists tools and returns devices over MCP", async () => {
     const child = spawn(process.execPath, ["bin/mpc.js", "mcp"], {
@@ -77,8 +102,11 @@ describe("mcp stdio", () => {
       assert.deepEqual(toolNames(listed), [
         "list_devices",
         "get_device",
+        "create_control",
         "select_device",
         "get_selected_device",
+        "list_controls",
+        "end_control",
         "screenshot",
         "run_command",
         "computer_observe",
@@ -90,24 +118,64 @@ describe("mcp stdio", () => {
         "computer_key",
       ]);
 
-      send(child, {
-        jsonrpc: "2.0",
-        id: 3,
-        method: "tools/call",
-        params: { name: "list_devices", arguments: { refresh: true } },
-      });
-      const devices = await waitForId(() => stdout, 3, 20_000);
+      const devices = await callTool(child, () => stdout, 3, "list_devices", { refresh: true });
       const text = firstText(devices);
       assert.ok(text);
       const payload = JSON.parse(text) as {
         count: number;
-        devices: Array<{ authorized: boolean; source?: string }>;
+        devices: Array<{ id: string; authorized: boolean; source?: string }>;
       };
       assert.ok(payload.count >= 1);
-      assert.equal(
-        payload.devices.some((device) => device.authorized && device.source === "local"),
-        true,
-      );
+      const local = payload.devices.find((device) => device.authorized && device.source === "local");
+      assert.ok(local);
+
+      const firstControl = await callTool(child, () => stdout, 4, "create_control", {
+        deviceId: local.id,
+      });
+      const firstSession = parseToolJson<{ sessionId?: string }>(firstControl);
+      assert.ok(firstSession.sessionId);
+
+      const secondControl = await callTool(child, () => stdout, 5, "create_control", {
+        deviceId: local.id,
+      });
+      assert.equal(isToolError(secondControl), false);
+      const secondSession = parseToolJson<{ sessionId?: string }>(secondControl);
+      assert.ok(secondSession.sessionId);
+      assert.notEqual(secondSession.sessionId, firstSession.sessionId);
+
+      const firstCommand = await callTool(child, () => stdout, 6, "run_command", {
+        sessionId: firstSession.sessionId,
+        command: process.execPath,
+        args: ["-e", "process.stdout.write('session-a')"],
+        shell: false,
+      });
+      const firstResult = parseToolJson<{
+        sessionId?: string;
+        result?: { stdout?: string };
+      }>(firstCommand);
+      assert.equal(firstResult.sessionId, firstSession.sessionId);
+      assert.equal(firstResult.result?.stdout, "session-a");
+
+      const secondCommand = await callTool(child, () => stdout, 7, "run_command", {
+        sessionId: secondSession.sessionId,
+        command: process.execPath,
+        args: ["-e", "process.stdout.write('session-b')"],
+        shell: false,
+      });
+      const secondResult = parseToolJson<{
+        sessionId?: string;
+        result?: { stdout?: string };
+      }>(secondCommand);
+      assert.equal(secondResult.sessionId, secondSession.sessionId);
+      assert.equal(secondResult.result?.stdout, "session-b");
+
+      const missing = await callTool(child, () => stdout, 8, "run_command", {
+        sessionId: "missing-session",
+        command: process.execPath,
+        args: ["-e", "process.stdout.write('nope')"],
+        shell: false,
+      });
+      assert.equal(isToolError(missing), true);
     } finally {
       child.kill("SIGTERM");
     }

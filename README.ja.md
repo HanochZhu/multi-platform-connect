@@ -167,19 +167,22 @@ MCP は起動時にローカルピアを自動で動かします。そのマシ�
 | --- | --- |
 | `list_devices` | OS、アーキテクチャ、アドレス、オンライン状態、機能を含む LAN ピア一覧 |
 | `get_device` | 1 台のピア詳細を表示 |
-| `select_device` | 以降の試験で使うピアを選択 |
+| `create_control` | 制御対話を開始し、制御側へ `sessionId` を返す |
+| `select_device` | ピアを選び、制御セッションを作成して `sessionId` を返す |
 | `get_selected_device` | 現在選択中のピアを表示 |
-| `screenshot` | 対象ピアの画面を取得して画像を返す |
-| `run_command` | 対象ピアでコマンドを実行し、コマンド引数、stdout、stderr、終了コード、所要時間を返す |
-| `computer_observe` | リモート画面を取得し、表示サイズとカーソル位置を返す |
-| `computer_move` | 対象ピアのマウスを移動 |
-| `computer_click` | 対象ピアでクリック |
-| `computer_drag` | 対象ピアでドラッグ |
-| `computer_scroll` | 対象ピアでスクロール |
-| `computer_type` | 対象ピアで文字を入力 |
-| `computer_key` | 対象ピアでキーまたはショートカットを入力 |
+| `list_controls` | この制御側が作成した制御セッションを一覧 |
+| `end_control` | 制御セッションを終了 |
+| `screenshot` | `sessionId` に結び付いたピアの画面を取得して画像を返す |
+| `run_command` | `sessionId` に結び付いたピアでコマンドを実行し、コマンド引数、stdout、stderr、終了コード、所要時間を返す |
+| `computer_observe` | `sessionId` のリモート画面を取得し、表示サイズとカーソル位置を返す |
+| `computer_move` | `sessionId` に結び付いたピアのマウスを移動 |
+| `computer_click` | `sessionId` に結び付いたピアでクリック |
+| `computer_drag` | `sessionId` に結び付いたピアでドラッグ |
+| `computer_scroll` | `sessionId` に結び付いたピアでスクロール |
+| `computer_type` | `sessionId` に結び付いたピアで文字を入力 |
+| `computer_key` | `sessionId` に結び付いたピアでキーまたはショートカットを入力 |
 
-複数のピアがオンラインのときは、先に `list_devices`、続けて `select_device` を呼び出します。利用できるピアが 1 台だけのときは、スクリーンショット、コマンド、コンピュータ操作はその 1 台に送られます。
+制御対話は `sessionId` で区別します。先に `list_devices`、続けて `create_control` または `select_device` を呼び出します。制御側は `sessionId` を受け取り、以降のスクリーンショット、コマンド、コンピュータ操作に同じ id を渡します。同じピアを同時に制御する場合でも、対話ごとに別のセッションを使います。
 
 ## よく使うコマンド
 

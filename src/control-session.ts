@@ -1,0 +1,165 @@
+import { randomUUID } from "node:crypto";
+import type { IncomingHttpHeaders } from "node:http";
+import type { ControlSession } from "./protocol.js";
+
+export const CONTROL_SESSION_HEADER = "x-mpc-session";
+export const CONTROL_SESSION_TTL_MS = 30 * 60_000;
+
+export class ControlSessionError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status = 404) {
+    super(message);
+    this.name = "ControlSessionError";
+    this.status = status;
+  }
+}
+
+export function missingSessionError(): ControlSessionError {
+  return new ControlSessionError("sessionId is required", 400);
+}
+
+export function unknownSessionError(sessionId: string): ControlSessionError {
+  return new ControlSessionError(`Unknown or expired control session "${sessionId}"`);
+}
+
+export interface ControlSessionController {
+  id?: string;
+  name?: string;
+}
+
+function firstHeader(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+function trimmedString(value: unknown): string | undefined {
+  if (typeof value !== "string") {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed || undefined;
+}
+
+export function readSessionId(
+  headers: IncomingHttpHeaders,
+  body?: unknown,
+): string | undefined {
+  const fromHeader = trimmedString(firstHeader(headers[CONTROL_SESSION_HEADER]));
+  if (fromHeader) {
+    return fromHeader;
+  }
+  if (!body || typeof body !== "object") {
+    return undefined;
+  }
+  return trimmedString((body as { sessionId?: unknown }).sessionId);
+}
+
+export class ControlSessionStore {
+  private readonly sessions = new Map<string, ControlSession>();
+
+  constructor(
+    private readonly deviceId: string,
+    private readonly ttlMs = CONTROL_SESSION_TTL_MS,
+    private readonly now: () => number = () => Date.now(),
+  ) {}
+
+  create(controller: ControlSessionController = {}): ControlSession {
+    this.expire();
+    const timestamp = this.timestamp();
+    const session: ControlSession = {
+      sessionId: randomUUID(),
+      deviceId: this.deviceId,
+      controllerId: controller.id,
+      controllerName: controller.name,
+      createdAt: timestamp,
+      lastActiveAt: timestamp,
+    };
+    this.sessions.set(session.sessionId, session);
+    return session;
+  }
+
+  get(sessionId: string): ControlSession | undefined {
+    this.expire();
+    return this.sessions.get(sessionId);
+  }
+
+  require(sessionId: string): ControlSession {
+    this.expire();
+    return this.touch(sessionId);
+  }
+
+  end(sessionId: string): boolean {
+    this.expire();
+    return this.sessions.delete(sessionId);
+  }
+
+  list(): ControlSession[] {
+    this.expire();
+    return [...this.sessions.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  private touch(sessionId: string): ControlSession {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      throw unknownSessionError(sessionId);
+    }
+    session.lastActiveAt = this.timestamp();
+    return session;
+  }
+
+  private timestamp(): string {
+    return new Date(this.now()).toISOString();
+  }
+
+  private expire(): void {
+    const cutoff = this.now() - this.ttlMs;
+    for (const [sessionId, session] of this.sessions) {
+      if (Date.parse(session.lastActiveAt) < cutoff) {
+        this.sessions.delete(sessionId);
+      }
+    }
+  }
+}
+
+export interface ControlConversation {
+  sessionId: string;
+  deviceId: string;
+  createdAt: string;
+}
+
+export class ControlConversationStore {
+  private readonly conversations = new Map<string, ControlConversation>();
+
+  remember(session: ControlConversation): void {
+    this.conversations.set(session.sessionId, session);
+  }
+
+  require(sessionId: string): ControlConversation {
+    const session = this.conversations.get(sessionId);
+    if (!session) {
+      throw new Error(`Unknown control session "${sessionId}". Call create_control first.`);
+    }
+    return session;
+  }
+
+  forget(sessionId: string): void {
+    this.conversations.delete(sessionId);
+  }
+
+  list(): ControlConversation[] {
+    return [...this.conversations.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+}
+
+export class SerialQueue {
+  private chain = Promise.resolve();
+
+  run<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.chain.then(task, task);
+    this.chain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+}

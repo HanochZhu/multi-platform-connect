@@ -2,7 +2,7 @@ export const SERVICE_TYPE = "mpc-test";
 export const BEACON_MAGIC = "mpc-test-v1";
 export const DEFAULT_AGENT_PORT = 17890;
 export const DEFAULT_BEACON_PORT = 17891;
-export const AGENT_VERSION = "0.3.0";
+export const AGENT_VERSION = "0.4.0";
 export const MAX_COMMAND_OUTPUT_BYTES = 512 * 1024;
 export const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
 export const MAX_COMMAND_TIMEOUT_MS = 10 * 60_000;
@@ -164,6 +164,37 @@ export interface PendingPair {
   address?: string;
   code: string;
   createdAt: string;
+}
+
+export interface ControlSession {
+  sessionId: string;
+  deviceId: string;
+  controllerId?: string;
+  controllerName?: string;
+  createdAt: string;
+  lastActiveAt: string;
+}
+
+export interface CreateControlSessionRequest {
+  controllerId?: string;
+  controllerName?: string;
+}
+
+export interface CreateControlSessionResult {
+  ok: true;
+  sessionId: string;
+  deviceId: string;
+  deviceName: string;
+  createdAt: string;
+}
+
+export interface EndControlSessionResult {
+  ok: true;
+  sessionId: string;
+}
+
+export interface ListControlSessionsResult {
+  sessions: ControlSession[];
 }
 
 export interface AgentOptions {

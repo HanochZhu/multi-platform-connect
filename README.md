@@ -167,19 +167,22 @@ MCP starts the local peer automatically. If a peer is already running on that ma
 | --- | --- |
 | `list_devices` | List LAN peers with OS, architecture, addresses, online status, and capabilities |
 | `get_device` | Show details for one peer |
-| `select_device` | Choose the peer for later tests |
+| `create_control` | Start a control conversation and return a `sessionId` to the controller |
+| `select_device` | Choose a peer and create a control session, returning its `sessionId` |
 | `get_selected_device` | Show the currently selected peer |
-| `screenshot` | Capture the target peer screen and return the image |
-| `run_command` | Run a command on the target peer and return the command parameters, stdout, stderr, exit code, and duration |
-| `computer_observe` | Capture the remote screen and return display size plus cursor position |
-| `computer_move` | Move the mouse on a peer |
-| `computer_click` | Click on a peer |
-| `computer_drag` | Drag on a peer |
-| `computer_scroll` | Scroll on a peer |
-| `computer_type` | Type text on a peer |
-| `computer_key` | Press a key or shortcut on a peer |
+| `list_controls` | List control sessions created by this controller |
+| `end_control` | End a control session |
+| `screenshot` | Capture the screen of the device bound to `sessionId` and return the image |
+| `run_command` | Run a command on the device bound to `sessionId` and return the command parameters, stdout, stderr, exit code, and duration |
+| `computer_observe` | Capture the remote screen for `sessionId` and return display size plus cursor position |
+| `computer_move` | Move the mouse on the device bound to `sessionId` |
+| `computer_click` | Click on the device bound to `sessionId` |
+| `computer_drag` | Drag on the device bound to `sessionId` |
+| `computer_scroll` | Scroll on the device bound to `sessionId` |
+| `computer_type` | Type text on the device bound to `sessionId` |
+| `computer_key` | Press a key or shortcut on the device bound to `sessionId` |
 
-When more than one peer is online, call `list_devices`, then `select_device`. If only one peer is available, screenshots, commands, and computer-use actions go to that peer.
+Each control conversation is identified by a `sessionId`. Call `list_devices`, then `create_control` or `select_device`. The controller receives a `sessionId` and must pass that same id to later screenshot, command, and computer-use tools. Concurrent conversations keep separate sessions, even when they target the same peer.
 
 ## Common commands
 

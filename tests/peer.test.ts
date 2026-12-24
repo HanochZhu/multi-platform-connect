@@ -40,12 +40,22 @@ async function execMarker(
   deviceId: string,
   marker: string,
 ): Promise<string> {
-  const result = await clientFor(runtime, deviceId).exec({
-    command: process.execPath,
-    args: ["-e", `process.stdout.write(${JSON.stringify(marker)})`],
-    shell: false,
-  });
-  return result.stdout;
+  const client = clientFor(runtime, deviceId);
+  const session = await client.createControlSession();
+  try {
+    const result = await client.exec(
+      {
+        command: process.execPath,
+        args: ["-e", `process.stdout.write(${JSON.stringify(marker)})`],
+        shell: false,
+      },
+      undefined,
+      session.sessionId,
+    );
+    return result.stdout;
+  } finally {
+    await client.endControlSession(session.sessionId).catch(() => undefined);
+  }
 }
 
 function collectCodes(
