@@ -2,7 +2,7 @@ export const SERVICE_TYPE = "mpc-test";
 export const BEACON_MAGIC = "mpc-test-v1";
 export const DEFAULT_AGENT_PORT = 17890;
 export const DEFAULT_BEACON_PORT = 17891;
-export const AGENT_VERSION = "0.1.0";
+export const AGENT_VERSION = "0.2.0";
 export const MAX_COMMAND_OUTPUT_BYTES = 512 * 1024;
 export const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
 export const MAX_COMMAND_TIMEOUT_MS = 10 * 60_000;
@@ -20,6 +20,49 @@ export interface DeviceCapabilities {
   screenshot: boolean;
   exec: boolean;
   shell: boolean;
+  computerUse: boolean;
+  control: boolean;
+}
+
+export interface DisplayInfo {
+  pixelWidth: number;
+  pixelHeight: number;
+  pointWidth: number;
+  pointHeight: number;
+  scale: number;
+  originX: number;
+  originY: number;
+  cursor: { x: number; y: number };
+  coordinateSpace: "pixel";
+}
+
+export type MouseButton = "left" | "right" | "middle";
+export type CoordinateSpace = "pixel" | "point";
+export type InputAction = "move" | "click" | "drag" | "scroll" | "type" | "key";
+
+export interface InputRequest {
+  action: InputAction;
+  x?: number;
+  y?: number;
+  fromX?: number;
+  fromY?: number;
+  toX?: number;
+  toY?: number;
+  button?: MouseButton;
+  clickCount?: number;
+  deltaX?: number;
+  deltaY?: number;
+  text?: string;
+  key?: string;
+  modifiers?: string[];
+  coordinateSpace?: CoordinateSpace;
+}
+
+export interface InputResult {
+  ok: true;
+  action: InputAction;
+  request: InputRequest;
+  display: DisplayInfo;
 }
 
 export interface DeviceInfo {

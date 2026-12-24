@@ -1,18 +1,15 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
-import { startAgent, type RunningAgent } from "./agent-server.js";
-import { loadConfig, type AppConfig } from "./config.js";
-import { DeviceDiscovery } from "./discovery.js";
-import { AGENT_VERSION, type DeviceRecord } from "./protocol.js";
-import { DeviceRegistry } from "./registry.js";
+import { startPeer, type PeerRuntime } from "./peer.js";
+import {
+  AGENT_VERSION,
+  type DeviceRecord,
+  type InputRequest,
+  type ScreenshotResult,
+} from "./protocol.js";
 
-export interface McpRuntime {
-  registry: DeviceRegistry;
-  discovery: DeviceDiscovery;
-  localAgent?: RunningAgent;
-  close: () => Promise<void>;
-}
+export type McpRuntime = PeerRuntime;
 
 function textResult(data: unknown): {
   content: Array<{ type: "text"; text: string }>;
@@ -82,51 +79,61 @@ async function withToolErrors<T>(run: () => Promise<T>): Promise<T | ReturnType<
   }
 }
 
-async function startLocalAgent(config: AppConfig): Promise<RunningAgent | undefined> {
-  if (process.env.MPC_NO_LOCAL_AGENT === "1") {
-    return undefined;
-  }
-  try {
-    return await startAgent({
-      port: config.agentPort,
-      token: config.token,
-      deviceId: config.deviceId,
-      deviceName: config.deviceName,
-    });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "EADDRINUSE") {
-      throw error;
-    }
-    console.error(
-      `local agent port ${config.agentPort} is already in use; reusing the existing agent`,
-    );
-    return undefined;
-  }
+function shotMeta(shot: ScreenshotResult): {
+  mimeType: ScreenshotResult["mimeType"];
+  width?: number;
+  height?: number;
+  bytes: number;
+} {
+  return {
+    mimeType: shot.mimeType,
+    width: shot.width,
+    height: shot.height,
+    bytes: shot.bytes,
+  };
+}
+
+function imageResult(
+  meta: unknown,
+  shot: ScreenshotResult,
+): {
+  content: Array<
+    | { type: "text"; text: string }
+    | { type: "image"; data: string; mimeType: ScreenshotResult["mimeType"] }
+  >;
+} {
+  return {
+    content: [
+      { type: "text" as const, text: JSON.stringify(meta, null, 2) },
+      { type: "image" as const, data: shot.data, mimeType: shot.mimeType },
+    ],
+  };
+}
+
+async function withDeviceTool<T>(
+  runtime: McpRuntime,
+  deviceId: string | undefined,
+  run: (device: DeviceRecord) => Promise<T>,
+): Promise<T | ReturnType<typeof errorResult>> {
+  return withToolErrors(async () => {
+    await runtime.registry.refresh();
+    return run(runtime.registry.resolve(deviceId));
+  });
+}
+
+async function computerInput(
+  runtime: McpRuntime,
+  deviceId: string | undefined,
+  request: InputRequest,
+): Promise<ReturnType<typeof textResult> | ReturnType<typeof errorResult>> {
+  return withDeviceTool(runtime, deviceId, async (device) => {
+    const result = await runtime.registry.clientFor(device).input(request);
+    return textResult({ device: summarize(device), result });
+  });
 }
 
 export async function startMcpRuntime(): Promise<McpRuntime> {
-  const config = await loadConfig();
-  const localAgent = await startLocalAgent(config);
-
-  const discovery = new DeviceDiscovery({
-    peers: config.peers,
-    localPort: localAgent?.port ?? config.agentPort,
-  });
-  discovery.start();
-  const registry = new DeviceRegistry(discovery, config.token);
-  await delay(1_200);
-  await registry.refresh();
-
-  return {
-    registry,
-    discovery,
-    localAgent,
-    close: async () => {
-      discovery.stop();
-      await localAgent?.close();
-    },
-  };
+  return startPeer();
 }
 
 export function createMcpServer(runtime: McpRuntime): McpServer {
@@ -140,7 +147,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "List LAN devices",
       description:
-        "Discover devices on the local network that are running the multi-platform-connect agent. Returns OS, architecture, addresses, online/auth status, and capabilities so the agent can choose a test target.",
+        "Discover equal LAN peers. Every peer can control other devices and be controlled by them. Returns OS, architecture, addresses, online/auth status, and capabilities so the agent can choose a target.",
       inputSchema: z.object({
         platform: z
           .enum(["darwin", "linux", "win32", "android"])
@@ -199,7 +206,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Select test device",
       description:
-        "Choose the default device for later screenshot and command calls. Prefer this after list_devices when more than one machine is online.",
+        "Choose the default device for later screenshot, command, and computer-use calls. Prefer this after list_devices when more than one machine is online.",
       inputSchema: z.object({
         deviceId: z.string().describe("Device id from list_devices"),
       }),
@@ -242,33 +249,17 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
       }),
     },
     async ({ deviceId }) =>
-      withToolErrors(async () => {
-        await runtime.registry.refresh();
-        const device = runtime.registry.resolve(deviceId);
+      withDeviceTool(runtime, deviceId, async (device) => {
         const shot = await runtime.registry.clientFor(device).screenshot();
-        return {
-          content: [
-            {
-              type: "text" as const,
-              text: JSON.stringify(
-                {
-                  deviceId: device.id,
-                  name: device.name,
-                  platform: device.platform,
-                  mimeType: shot.mimeType,
-                  bytes: shot.bytes,
-                },
-                null,
-                2,
-              ),
-            },
-            {
-              type: "image" as const,
-              data: shot.data,
-              mimeType: shot.mimeType,
-            },
-          ],
-        };
+        return imageResult(
+          {
+            deviceId: device.id,
+            name: device.name,
+            platform: device.platform,
+            ...shotMeta(shot),
+          },
+          shot,
+        );
       }),
   );
 
@@ -316,6 +307,166 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
           result,
         });
       }),
+  );
+
+  const deviceIdSchema = z
+    .string()
+    .optional()
+    .describe("Target device id; defaults to the selected device");
+  const coordinateSpaceSchema = z
+    .enum(["pixel", "point"])
+    .optional()
+    .describe("Coordinate space. Default pixel matches the latest screenshot.");
+
+  server.registerTool(
+    "computer_observe",
+    {
+      title: "Observe remote desktop",
+      description:
+        "Capture the remote screen and return display size plus cursor position. Coordinates for later computer-use actions default to screenshot pixels.",
+      inputSchema: z.object({
+        deviceId: deviceIdSchema,
+      }),
+    },
+    async ({ deviceId }) =>
+      withDeviceTool(runtime, deviceId, async (device) => {
+        const client = runtime.registry.clientFor(device);
+        const [display, shot] = await Promise.all([client.display(), client.screenshot()]);
+        return imageResult(
+          {
+            device: summarize(device),
+            display,
+            screenshot: shotMeta(shot),
+          },
+          shot,
+        );
+      }),
+  );
+
+  server.registerTool(
+    "computer_move",
+    {
+      title: "Move remote mouse",
+      description: "Move the mouse on a LAN device. Default coordinates are screenshot pixels.",
+      inputSchema: z.object({
+        x: z.number().describe("Target X"),
+        y: z.number().describe("Target Y"),
+        coordinateSpace: coordinateSpaceSchema,
+        deviceId: deviceIdSchema,
+      }),
+    },
+    async ({ x, y, coordinateSpace, deviceId }) =>
+      computerInput(runtime, deviceId, { action: "move", x, y, coordinateSpace }),
+  );
+
+  server.registerTool(
+    "computer_click",
+    {
+      title: "Click remote mouse",
+      description:
+        "Click on a LAN device. Omit x/y to click at the current cursor. Default coordinates are screenshot pixels.",
+      inputSchema: z.object({
+        x: z.number().optional().describe("Target X"),
+        y: z.number().optional().describe("Target Y"),
+        button: z.enum(["left", "right", "middle"]).optional(),
+        clickCount: z.number().int().positive().optional().describe("1 for click, 2 for double-click"),
+        coordinateSpace: coordinateSpaceSchema,
+        deviceId: deviceIdSchema,
+      }),
+    },
+    async ({ x, y, button, clickCount, coordinateSpace, deviceId }) =>
+      computerInput(runtime, deviceId, {
+        action: "click",
+        x,
+        y,
+        button,
+        clickCount,
+        coordinateSpace,
+      }),
+  );
+
+  server.registerTool(
+    "computer_drag",
+    {
+      title: "Drag on remote desktop",
+      description: "Drag from one point to another on a LAN device. Default coordinates are screenshot pixels.",
+      inputSchema: z.object({
+        fromX: z.number(),
+        fromY: z.number(),
+        toX: z.number(),
+        toY: z.number(),
+        button: z.enum(["left", "right", "middle"]).optional(),
+        coordinateSpace: coordinateSpaceSchema,
+        deviceId: deviceIdSchema,
+      }),
+    },
+    async ({ fromX, fromY, toX, toY, button, coordinateSpace, deviceId }) =>
+      computerInput(runtime, deviceId, {
+        action: "drag",
+        fromX,
+        fromY,
+        toX,
+        toY,
+        button,
+        coordinateSpace,
+      }),
+  );
+
+  server.registerTool(
+    "computer_scroll",
+    {
+      title: "Scroll remote desktop",
+      description: "Scroll on a LAN device. Positive deltaY scrolls up on macOS line units.",
+      inputSchema: z.object({
+        x: z.number().optional(),
+        y: z.number().optional(),
+        deltaX: z.number().optional(),
+        deltaY: z.number().describe("Vertical scroll amount"),
+        coordinateSpace: coordinateSpaceSchema,
+        deviceId: deviceIdSchema,
+      }),
+    },
+    async ({ x, y, deltaX, deltaY, coordinateSpace, deviceId }) =>
+      computerInput(runtime, deviceId, {
+        action: "scroll",
+        x,
+        y,
+        deltaX,
+        deltaY,
+        coordinateSpace,
+      }),
+  );
+
+  server.registerTool(
+    "computer_type",
+    {
+      title: "Type on remote device",
+      description: "Type a text string on a LAN device using keyboard events.",
+      inputSchema: z.object({
+        text: z.string().describe("Text to type"),
+        deviceId: deviceIdSchema,
+      }),
+    },
+    async ({ text, deviceId }) => computerInput(runtime, deviceId, { action: "type", text }),
+  );
+
+  server.registerTool(
+    "computer_key",
+    {
+      title: "Press remote key",
+      description:
+        "Press a key or shortcut on a LAN device, for example key=return or key=c with modifiers=[command].",
+      inputSchema: z.object({
+        key: z.string().describe("Key name such as return, tab, escape, left, a"),
+        modifiers: z
+          .array(z.string())
+          .optional()
+          .describe("Modifiers: command, shift, option, control"),
+        deviceId: deviceIdSchema,
+      }),
+    },
+    async ({ key, modifiers, deviceId }) =>
+      computerInput(runtime, deviceId, { action: "key", key, modifiers }),
   );
 
   return server;

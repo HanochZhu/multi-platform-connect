@@ -20,6 +20,8 @@ describe("screenshot", () => {
       const shot = await captureScreenshot();
       assert.ok(shot.bytes > 0);
       assert.ok(shot.data.length > 0);
+      assert.ok((shot.width ?? 0) > 0);
+      assert.ok((shot.height ?? 0) > 0);
       assert.match(shot.mimeType, /^image\/(png|jpeg)$/);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);

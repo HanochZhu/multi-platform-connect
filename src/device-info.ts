@@ -1,4 +1,5 @@
 import os from "node:os";
+import { computerUseSupported } from "./display.js";
 import { listLanAddresses } from "./net.js";
 import { AGENT_VERSION, type DeviceInfo } from "./protocol.js";
 import { screenshotSupported } from "./screenshot.js";
@@ -26,6 +27,8 @@ export function collectDeviceInfo(options: {
       screenshot: screenshotSupported(),
       exec: true,
       shell: true,
+      computerUse: computerUseSupported(),
+      control: true,
     },
     agentVersion: AGENT_VERSION,
     port: options.port,

@@ -4,6 +4,8 @@ import { Bonjour } from "bonjour-service";
 import { isAuthorized } from "./auth.js";
 import { runCommand } from "./command.js";
 import { collectDeviceInfo } from "./device-info.js";
+import { getDisplayInfo } from "./display.js";
+import { performInput } from "./input.js";
 import { preferredLanAddress } from "./net.js";
 import {
   BEACON_MAGIC,
@@ -12,6 +14,7 @@ import {
   type AgentOptions,
   type BeaconPayload,
   type ExecRequest,
+  type InputRequest,
 } from "./protocol.js";
 import { captureScreenshot } from "./screenshot.js";
 
@@ -129,6 +132,17 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
         return;
       }
 
+      if (req.method === "GET" && url.pathname === "/v1/display") {
+        sendJson(res, 200, await getDisplayInfo());
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/input") {
+        const body = (await readJson(req)) as InputRequest;
+        sendJson(res, 200, await performInput(body));
+        return;
+      }
+
       sendJson(res, 404, { error: "not found" });
     } catch (error) {
       sendJson(res, 500, {
@@ -175,7 +189,7 @@ export async function startAgent(options: AgentOptions): Promise<RunningAgent> {
   }
 
   console.error(
-    `device agent listening on ${preferredLanAddress()}:${port} (${options.deviceName})`,
+    `peer listening on ${preferredLanAddress()}:${port} (${options.deviceName}); can control others and be controlled`,
   );
 
   return {

@@ -1,5 +1,13 @@
 import { deviceUrl } from "./net.js";
-import type { DeviceInfo, ExecRequest, ExecResult, ScreenshotResult } from "./protocol.js";
+import type {
+  DeviceInfo,
+  DisplayInfo,
+  ExecRequest,
+  ExecResult,
+  InputRequest,
+  InputResult,
+  ScreenshotResult,
+} from "./protocol.js";
 
 interface RequestOptions {
   method: string;
@@ -45,6 +53,23 @@ export class AgentClient {
     return this.json<ExecResult>("/v1/exec", {
       method: "POST",
       timeoutMs: wait,
+      auth: true,
+      body: request,
+    });
+  }
+
+  async display(timeoutMs = 5_000): Promise<DisplayInfo> {
+    return this.json<DisplayInfo>("/v1/display", {
+      method: "GET",
+      timeoutMs,
+      auth: true,
+    });
+  }
+
+  async input(request: InputRequest, timeoutMs = 15_000): Promise<InputResult> {
+    return this.json<InputResult>("/v1/input", {
+      method: "POST",
+      timeoutMs,
       auth: true,
       body: request,
     });

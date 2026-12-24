@@ -81,6 +81,13 @@ describe("mcp stdio", () => {
         "get_selected_device",
         "screenshot",
         "run_command",
+        "computer_observe",
+        "computer_move",
+        "computer_click",
+        "computer_drag",
+        "computer_scroll",
+        "computer_type",
+        "computer_key",
       ]);
 
       send(child, {

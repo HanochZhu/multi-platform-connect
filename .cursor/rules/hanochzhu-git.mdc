@@ -1,0 +1,21 @@
+---
+description: Use the HanochZhu GitHub account for every commit and push in this repository
+alwaysApply: true
+---
+
+# HanochZhu git identity
+
+This repository belongs to `HanochZhu`. Every commit and every push must use that GitHub account.
+
+- Remote must stay `git@github.com:HanochZhu/multi-platform-connect.git`. Do not switch it to another GitHub user.
+- Push over `github.com`, which authenticates with `~/.ssh/id_ed25519_hanochzhu`. Confirm with `ssh -T git@github.com` and `gh api user --jq .login` before pushing; both must report `HanochZhu`.
+- Author and committer: `HanochZhu <26645907+HanochZhu@users.noreply.github.com>`
+- Do not change global or local git config. Pass the identity only for that commit:
+
+```bash
+git -c user.name='HanochZhu' -c user.email='26645907+HanochZhu@users.noreply.github.com' commit -m "..."
+git push origin HEAD
+```
+
+- If `gh` or SSH is not `HanochZhu`, stop and switch to that account before committing or pushing.
+- Do not rewrite published history or force-push to make older commits match this identity unless the user explicitly asks.

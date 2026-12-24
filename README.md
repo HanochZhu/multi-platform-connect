@@ -2,81 +2,84 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
-LAN MCP toolkit for cross-platform testing. Each machine under test runs a device agent that captures screenshots and executes commands. The control machine runs the MCP server so an agent in Cursor or a similar environment can discover devices, pick a target, take screenshots, and run commands.
+## Quick install
+
+```bash
+git clone https://github.com/HanochZhu/multi-platform-connect.git && cd multi-platform-connect && npm install
+```
+
+Requires Node.js 20 or later.
+
+LAN MCP toolkit for cross-platform testing. Every machine is an equal peer: it can control other devices, and other devices can control it. Each peer captures screenshots, runs commands, and accepts computer-use actions. Any machine can also start the MCP server so Cursor or a similar agent can discover peers, pick a target, and operate it.
 
 ## Architecture
 
 ```
-Cursor / Agent
-      │ stdio
-      ▼
- MCP server (control machine)  ── LAN ──►  Device agent (macOS / Linux / Windows)
-      │                                          │
-      └──────── mDNS + UDP broadcast discovery ──┘
+Cursor / Agent                         Cursor / Agent
+      │ stdio                                │ stdio
+      ▼                                      ▼
+ Peer A (MCP + LAN node)  ◄──── LAN ────►  Peer B (MCP + LAN node)
+      │                                      │
+      └──────── mDNS + UDP broadcast ────────┘
 ```
 
-- Starting MCP on the control machine also starts the local agent, so that machine is ready to test immediately.
-- Other machines need the device agent installed and started, and they must share the same token as the control machine.
-- The agent listens on TCP `17890` by default. Discovery broadcasts use UDP `17891`.
+- Every machine runs the same peer process. There is no dedicated control machine.
+- A peer listens for incoming control, and it can discover and operate every other peer.
+- MCP can be started on any machine. Starting MCP also starts the local peer.
+- Peers listen on TCP `17890` by default. Discovery broadcasts use UDP `17891`.
 
 ## Requirements
 
 - Node.js 20 or later
-- All devices on the same LAN, with access to the agent port
+- All devices on the same LAN, with access to each other's peer port
 - Screenshot dependencies:
   - macOS: built-in `screencapture`; grant Screen Recording permission to the terminal or Node
   - Linux: install one of `grim`, `gnome-screenshot`, `scrot`, or ImageMagick `import`
   - Windows: built-in PowerShell
+- Computer-use dependencies:
+  - macOS: grant Accessibility permission to the terminal or Node
+  - Linux: install `xdotool`
+  - Windows: built-in PowerShell
 
-## Install the device agent
+## Install a peer
 
-Follow these steps on every machine that needs to be tested. If the control machine only uses MCP against itself, you can skip starting a separate agent there.
+Follow these steps on every machine that should join the LAN. Each machine uses the same install and start flow.
 
 ### 1. Clone the repo and install dependencies
 
-```bash
-git clone git@github.com:HanochZhu/multi-platform-connect.git
-cd multi-platform-connect
-npm install
-```
-
-The same commands work in Windows PowerShell. For HTTPS:
-
-```bash
-git clone https://github.com/HanochZhu/multi-platform-connect.git
-```
+Use the [quick install](#quick-install) command at the top of this README.
 
 ### 2. Share the token
 
-Devices authenticate with one shared token. On first run, each machine writes its own token to `~/.multi-platform-connect/config.json`, so every other machine must use the control machine token.
+Peers authenticate with one shared token. On first run, each machine writes its own token to `~/.multi-platform-connect/config.json`, so every machine must use the same token.
 
-Print the token on the control machine:
+Print the token on any machine that already has the shared value:
 
 ```bash
 npx tsx src/cli.ts token
 ```
 
-On the target machine, set that same token in one of these ways.
+On every other machine, set that same token in one of these ways.
 
 Current terminal only:
 
 ```bash
 # macOS / Linux
-export MPC_TOKEN='paste-the-control-machine-token'
+export MPC_TOKEN='paste-the-shared-token'
 ```
 
 ```powershell
 # Windows PowerShell
-$env:MPC_TOKEN = "paste-the-control-machine-token"
+$env:MPC_TOKEN = "paste-the-shared-token"
 ```
 
-Persistent: edit `~/.multi-platform-connect/config.json` and set `token` to the control machine value. On Windows the path is `%USERPROFILE%\.multi-platform-connect\config.json`.
+Persistent: edit `~/.multi-platform-connect/config.json` and set `token` to the shared value. On Windows the path is `%USERPROFILE%\.multi-platform-connect\config.json`.
 
-You can also run any command once on the target machine to generate the config file, then edit `token`.
+You can also run any command once on a machine to generate the config file, then edit `token`.
 
-### 3. Start the agent
+### 3. Start the peer
 
-Keep this process running so MCP can reach the device:
+Keep this process running so other peers can reach this device, and so this device can control the others:
 
 ```bash
 npx tsx src/cli.ts agent
@@ -91,10 +94,11 @@ npm run agent
 A successful start prints output similar to:
 
 ```text
-device agent listening on 192.168.1.20:17890 (hostname)
+peer listening on 192.168.1.20:17890 (hostname); can control others and be controlled
 token: ...
 lan: http://192.168.1.20:17890
-Keep this process running so the MCP server can reach this device.
+This peer can control other devices and can be controlled by them.
+Keep this process running so other peers can reach this device.
 ```
 
 Common options:
@@ -105,40 +109,47 @@ npx tsx src/cli.ts agent --port 17890 --name lab-mac
 
 | Flag / environment variable | Purpose |
 | --- | --- |
-| `--port` / `MPC_AGENT_PORT` | Agent HTTP port, default `17890` |
+| `--port` / `MPC_AGENT_PORT` | Peer HTTP port, default `17890` |
 | `--name` / `MPC_DEVICE_NAME` | Advertised device name |
 | `--host` | Listen address, default `0.0.0.0` |
 | `MPC_TOKEN` | Override the shared token |
 
 ### 4. Open LAN ports
 
-Make sure the control machine can reach the target machine on:
+Make sure every peer can reach every other peer on:
 
-- TCP `17890`: agent HTTP API
+- TCP `17890`: peer HTTP API
 - UDP `17891`: LAN discovery broadcast
 - mDNS (UDP `5353`): automatic device discovery
 
 If the system firewall blocks Node.js, allow inbound access to these ports.
 
-### 5. Confirm the agent is ready
+### 5. Confirm the peer is ready
 
-Check health on the target machine:
+Check health on the local machine:
 
 ```bash
 curl http://127.0.0.1:17890/health
 ```
 
-List discovered devices on the control machine:
+List discovered peers from any machine:
 
 ```bash
 npx tsx src/cli.ts devices
 ```
 
-The target device should appear with `authorized` set to `true`. If the device is online but `authorized` is `false`, the tokens do not match.
+The other devices should appear with `authorized` set to `true`. If a device is online but `authorized` is `false`, the tokens do not match.
 
-### 6. Register a device manually if discovery fails
+From any machine you can also operate another peer:
 
-If mDNS or broadcast is blocked, register the target address on the control machine:
+```bash
+npx tsx src/cli.ts screenshot --device <device-id> --out remote.png
+npx tsx src/cli.ts exec --device <device-id> -- uname -a
+```
+
+### 6. Register a peer manually if discovery fails
+
+If mDNS or broadcast is blocked, register the other address on this machine:
 
 ```bash
 npx tsx src/cli.ts peer add 192.168.1.20:17890
@@ -146,9 +157,9 @@ npx tsx src/cli.ts peer add 192.168.1.20:17890
 
 You can also set `MPC_PEERS=192.168.1.20:17890,192.168.1.21:17890`.
 
-## Start MCP on the control machine
+## Start MCP on any machine
 
-This repo includes `.cursor/mcp.json`. Open the project in Cursor and enable that MCP server so the agent can call device tools.
+This repo includes `.cursor/mcp.json`. Open the project in Cursor on any machine and enable that MCP server so the agent can call device tools.
 
 You can also start it manually:
 
@@ -156,29 +167,38 @@ You can also start it manually:
 npx tsx src/cli.ts mcp
 ```
 
-MCP starts the local agent automatically. If an agent is already running on that machine, MCP reuses the existing process when the port is taken. Set `MPC_NO_LOCAL_AGENT=1` if MCP should skip starting the local agent.
+MCP starts the local peer automatically. If a peer is already running on that machine, MCP reuses the existing process when the port is taken. Set `MPC_NO_LOCAL_AGENT=1` if MCP should skip starting the local peer.
 
 ## MCP tools available to the agent
 
 | Tool | Purpose |
 | --- | --- |
-| `list_devices` | List LAN devices with OS, architecture, addresses, online status, and capabilities |
-| `get_device` | Show details for one device |
-| `select_device` | Choose the device for later tests |
-| `get_selected_device` | Show the currently selected device |
-| `screenshot` | Capture the target device screen and return the image |
-| `run_command` | Run a command on the target device and return the command parameters, stdout, stderr, exit code, and duration |
+| `list_devices` | List LAN peers with OS, architecture, addresses, online status, and capabilities |
+| `get_device` | Show details for one peer |
+| `select_device` | Choose the peer for later tests |
+| `get_selected_device` | Show the currently selected peer |
+| `screenshot` | Capture the target peer screen and return the image |
+| `run_command` | Run a command on the target peer and return the command parameters, stdout, stderr, exit code, and duration |
+| `computer_observe` | Capture the remote screen and return display size plus cursor position |
+| `computer_move` | Move the mouse on a peer |
+| `computer_click` | Click on a peer |
+| `computer_drag` | Drag on a peer |
+| `computer_scroll` | Scroll on a peer |
+| `computer_type` | Type text on a peer |
+| `computer_key` | Press a key or shortcut on a peer |
 
-When more than one device is online, call `list_devices`, then `select_device`. If only one device is available, screenshots and commands go to that device.
+When more than one peer is online, call `list_devices`, then `select_device`. If only one peer is available, screenshots, commands, and computer-use actions go to that peer.
 
 ## Common commands
 
 ```bash
-npx tsx src/cli.ts mcp                      # Start MCP
-npx tsx src/cli.ts agent                    # Start the device agent
-npx tsx src/cli.ts devices                  # List LAN devices
+npx tsx src/cli.ts mcp                      # Start MCP on this peer
+npx tsx src/cli.ts agent                    # Start an equal LAN peer
+npx tsx src/cli.ts devices                  # List LAN peers
+npx tsx src/cli.ts screenshot --device <id> # Capture a peer screen
+npx tsx src/cli.ts exec --device <id> -- uname -a
 npx tsx src/cli.ts token                    # Print the shared token
-npx tsx src/cli.ts peer add <host:port>     # Register a device manually
+npx tsx src/cli.ts peer add <host:port>     # Register a peer manually
 npm test                                    # Run tests
 npm run typecheck                           # Type-check
 ```

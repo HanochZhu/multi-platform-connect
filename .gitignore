@@ -4,3 +4,5 @@ dist/
 *.log
 .mpc-tmp/
 coverage/
+__pycache__/
+*.pyc

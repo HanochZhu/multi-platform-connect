@@ -22,6 +22,7 @@ describe("agent server", () => {
       assert.equal(info.id, "device-1");
       assert.equal(info.name, "test-mac");
       assert.equal(info.capabilities.exec, true);
+      assert.equal(info.capabilities.control, true);
 
       await assert.rejects(() => stranger.info(), /unauthorized/);
 

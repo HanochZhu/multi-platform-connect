@@ -90,6 +90,10 @@ export class DeviceDiscovery {
     }
   }
 
+  addPeer(host: string, port: number): void {
+    this.upsert({ host, port, source: "peer" });
+  }
+
   snapshot(): DiscoveredEndpoint[] {
     return [...this.endpoints.values()];
   }

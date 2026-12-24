@@ -23,7 +23,13 @@ function fallbackRecord(
     username: "",
     homeDir: "",
     lanAddresses: [],
-    capabilities: { screenshot: false, exec: false, shell: false },
+    capabilities: {
+      screenshot: false,
+      exec: false,
+      shell: false,
+      computerUse: false,
+      control: false,
+    },
     agentVersion: "",
     port: endpoint.port,
     host: endpoint.host,
@@ -106,7 +112,7 @@ export class DeviceRegistry {
       return available[0];
     }
     if (available.length === 0) {
-      throw new Error("No authorized devices are online. Start the device agent on the target machine.");
+      throw new Error("No authorized peers are online. Start the peer on the target machine.");
     }
     throw new Error(
       `Multiple devices are available. Call select_device first. Candidates: ${available
