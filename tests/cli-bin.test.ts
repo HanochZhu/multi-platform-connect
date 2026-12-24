@@ -1,28 +1,25 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const root = fileURLToPath(new URL("..", import.meta.url));
+const mpcBin = fileURLToPath(new URL("../bin/mpc.js", import.meta.url));
 
-function runMpc(args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function runMpc(args: string[]): Promise<{ code: number | null; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(root, "bin", "mpc.js"), ...args], {
+    const child = spawn(process.execPath, [mpcBin, ...args], {
       cwd: root,
       env: process.env,
+      stdio: ["ignore", "ignore", "pipe"],
     });
-    let stdout = "";
     let stderr = "";
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
-    });
     child.stderr.on("data", (chunk: Buffer) => {
       stderr += chunk.toString("utf8");
     });
     child.on("error", reject);
     child.on("exit", (code) => {
-      resolve({ code, stdout, stderr });
+      resolve({ code, stderr });
     });
   });
 }
