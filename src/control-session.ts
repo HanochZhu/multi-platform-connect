@@ -165,8 +165,22 @@ export class ControlConversationStore {
     return session;
   }
 
+  findByDeviceId(deviceId: string): ControlConversation | undefined {
+    return this.list()
+      .filter((session) => session.deviceId === deviceId)
+      .at(-1);
+  }
+
   forget(sessionId: string): void {
     this.conversations.delete(sessionId);
+  }
+
+  forgetDevice(deviceId: string): void {
+    for (const [sessionId, session] of this.conversations) {
+      if (session.deviceId === deviceId) {
+        this.conversations.delete(sessionId);
+      }
+    }
   }
 
   list(): ControlConversation[] {

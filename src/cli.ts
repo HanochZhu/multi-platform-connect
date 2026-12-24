@@ -4,12 +4,25 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import type { AgentClient } from "./client.js";
+import { cliDiscoveryWaitMs, refreshUntilDevice } from "./cli-runtime.js";
 import { loadConfig, loadStoredConfig, saveConfig } from "./config.js";
 import { createMcpServer, startMcpRuntime } from "./mcp-server.js";
 import { preferredLanAddress } from "./net.js";
 import { confirmPendingPair, pairingStores } from "./pairing.js";
 import { startPeer, type PeerRuntime } from "./peer.js";
-import type { DeviceRecord } from "./protocol.js";
+import type {
+  DeviceRecord,
+  ExecResult,
+  JobLogsRequest,
+  ScreenshotResult,
+} from "./protocol.js";
+import {
+  callShell,
+  readShellMeta,
+  shellIsRunning,
+  startShellServer,
+  type ShellRequest,
+} from "./shell.js";
 import { downloadPath, uploadPath } from "./transfer.js";
 import {
   maybeAutoUpdate,
@@ -26,6 +39,7 @@ Usage:
   mpc devices                     List discovered LAN peers
   mpc screenshot [--device id]    Capture a peer screen to a file
   mpc exec [--device id] -- cmd   Run a command on a peer
+  mpc shell --device id           Keep one process and control session open
   mpc job start|status|logs|wait|stop|list
                                   Manage background commands on a peer
   mpc cat --path <remote>         Read a remote file chunk
@@ -67,13 +81,34 @@ function onShutdown(close: () => Promise<void>): void {
   process.on("SIGTERM", () => void shutdown());
 }
 
-async function withPeerRuntime<T>(run: (runtime: PeerRuntime) => Promise<T>): Promise<T> {
-  const runtime = await startPeer({ startLocalAgent: false, waitMs: 1_500 });
+async function withPeerRuntime<T>(
+  run: (runtime: PeerRuntime) => Promise<T>,
+  deviceId?: string,
+): Promise<T> {
+  const config = await loadConfig();
+  const runtime = await startPeer({
+    startLocalAgent: false,
+    waitMs: cliDiscoveryWaitMs(deviceId, config),
+  });
   try {
+    if (deviceId) {
+      await refreshUntilDevice(runtime, deviceId);
+    }
     return await run(runtime);
   } finally {
     await runtime.close();
   }
+}
+
+async function withShellResult<T>(
+  deviceId: string | undefined,
+  request: ShellRequest,
+  timeoutMs?: number,
+): Promise<T | undefined> {
+  if (!deviceId) {
+    return undefined;
+  }
+  return (await callShell(deviceId, request, timeoutMs)) as T | undefined;
 }
 
 async function withRemoteControl<T>(
@@ -124,15 +159,81 @@ function parseCommand(
   };
 }
 
+async function withRemoteDeviceSession<T>(
+  deviceId: string | undefined,
+  run: (device: DeviceRecord, client: AgentClient, sessionId: string) => Promise<T>,
+): Promise<T> {
+  return withPeerRuntime(async (runtime) => withRemoteControl(runtime, deviceId, run), deviceId);
+}
+
 async function withRemoteSession(
   deviceId: string | undefined,
   run: (client: AgentClient, sessionId: string) => Promise<void>,
 ): Promise<void> {
-  await withPeerRuntime(async (runtime) => {
-    await withRemoteControl(runtime, deviceId, async (_device, client, sessionId) => {
-      await run(client, sessionId);
-    });
+  await withRemoteDeviceSession(deviceId, async (_device, client, sessionId) => {
+    await run(client, sessionId);
   });
+}
+
+async function writeShellOrRemote(
+  deviceId: string | undefined,
+  request: ShellRequest,
+  run: (client: AgentClient, sessionId: string) => Promise<unknown>,
+  timeoutMs?: number,
+): Promise<void> {
+  const shelled = await withShellResult(deviceId, request, timeoutMs);
+  if (shelled) {
+    writeJson(shelled);
+    return;
+  }
+  await withRemoteSession(deviceId, async (client, sessionId) => {
+    writeJson(await run(client, sessionId));
+  });
+}
+
+async function writeScreenshot(
+  shot: ScreenshotResult,
+  out: string | undefined,
+  device: {
+    sessionId?: string;
+    deviceId?: string;
+    name?: string;
+    platform?: string;
+  },
+): Promise<void> {
+  const extension = shot.mimeType === "image/jpeg" ? "jpg" : "png";
+  const outPath = path.resolve(out ?? `mpc-screenshot.${extension}`);
+  await writeFile(outPath, Buffer.from(shot.data, "base64"));
+  writeJson({
+    sessionId: device.sessionId,
+    deviceId: device.deviceId,
+    name: device.name,
+    platform: device.platform,
+    mimeType: shot.mimeType,
+    width: shot.width,
+    height: shot.height,
+    bytes: shot.bytes,
+    path: outPath,
+  });
+}
+
+function writeExecResult(
+  sessionId: string | undefined,
+  device: { id?: string; name?: string; platform?: string },
+  result: ExecResult,
+): void {
+  writeJson({
+    sessionId,
+    device: {
+      id: device.id,
+      name: device.name,
+      platform: device.platform,
+    },
+    result,
+  });
+  if (result.exitCode && result.exitCode !== 0) {
+    process.exitCode = result.exitCode;
+  }
 }
 
 async function applyStartupUpdate(): Promise<void> {
@@ -213,23 +314,24 @@ async function runScreenshot(argv: string[]): Promise<void> {
       out: { type: "string" },
     },
   });
-  await withPeerRuntime(async (runtime) => {
-    await withRemoteControl(runtime, values.device, async (device, client, sessionId) => {
-      const shot = await client.screenshot(20_000, sessionId);
-      const extension = shot.mimeType === "image/jpeg" ? "jpg" : "png";
-      const outPath = path.resolve(values.out ?? `mpc-screenshot.${extension}`);
-      await writeFile(outPath, Buffer.from(shot.data, "base64"));
-      writeJson({
-        sessionId,
-        deviceId: device.id,
-        name: device.name,
-        platform: device.platform,
-        mimeType: shot.mimeType,
-        width: shot.width,
-        height: shot.height,
-        bytes: shot.bytes,
-        path: outPath,
-      });
+  const shelled = await withShellResult<ScreenshotResult>(values.device, { op: "screenshot" }, 25_000);
+  if (shelled) {
+    const meta = values.device ? await readShellMeta(values.device) : undefined;
+    await writeScreenshot(shelled, values.out, {
+      sessionId: meta?.sessionId,
+      deviceId: meta?.deviceId ?? values.device,
+      name: meta?.name,
+      platform: meta?.platform,
+    });
+    return;
+  }
+  await withRemoteDeviceSession(values.device, async (device, client, sessionId) => {
+    const shot = await client.screenshot(20_000, sessionId);
+    await writeScreenshot(shot, values.out, {
+      sessionId,
+      deviceId: device.id,
+      name: device.name,
+      platform: device.platform,
     });
   });
 }
@@ -250,32 +352,44 @@ async function runExec(argv: string[]): Promise<void> {
     throw new Error("Usage: mpc exec [--device id] -- <command> [args...]");
   }
 
-  await withPeerRuntime(async (runtime) => {
-    await withRemoteControl(runtime, values.device, async (device, client, sessionId) => {
-      const result = await client.exec(
-        {
-          command,
-          args,
-          cwd: values.cwd,
-          timeoutMs: optionalNumber(values.timeout),
-          shell,
-        },
-        undefined,
-        sessionId,
-      );
-      writeJson({
-        sessionId,
-        device: {
-          id: device.id,
-          name: device.name,
-          platform: device.platform,
-        },
-        result,
-      });
-      if (result.exitCode && result.exitCode !== 0) {
-        process.exitCode = result.exitCode;
-      }
-    });
+  const timeoutMs = optionalNumber(values.timeout);
+  const execRequest = {
+    command,
+    args,
+    cwd: values.cwd,
+    timeoutMs,
+    shell,
+  };
+  const shelled = await withShellResult<ExecResult>(
+    values.device,
+    { op: "exec", ...execRequest },
+    (timeoutMs ?? 60_000) + 10_000,
+  );
+  if (shelled) {
+    const meta = values.device ? await readShellMeta(values.device) : undefined;
+    writeExecResult(
+      meta?.sessionId,
+      {
+        id: meta?.deviceId ?? values.device,
+        name: meta?.name,
+        platform: meta?.platform,
+      },
+      shelled,
+    );
+    return;
+  }
+
+  await withRemoteDeviceSession(values.device, async (device, client, sessionId) => {
+    const result = await client.exec(execRequest, undefined, sessionId);
+    writeExecResult(
+      sessionId,
+      {
+        id: device.id,
+        name: device.name,
+        platform: device.platform,
+      },
+      result,
+    );
   });
 }
 
@@ -297,64 +411,73 @@ async function runJob(argv: string[]): Promise<void> {
     allowPositionals: true,
   });
 
-  await withRemoteSession(values.device, async (client, sessionId) => {
-    if (action === "start") {
-      const { command, args, shell } = parseCommand(commandArgs, positionals);
-      if (!command) {
-        throw new Error("Usage: mpc job start [--device id] -- <command> [args...]");
-      }
-      writeJson(
-        await client.startJob(
-          {
-            command,
-            args,
-            cwd: values.cwd,
-            timeoutMs: optionalNumber(values.timeout),
-            shell,
-          },
-          sessionId,
-        ),
-      );
-      return;
+  const jobId = values.id ?? positionals[0];
+  if (action === "start") {
+    const { command, args, shell } = parseCommand(commandArgs, positionals);
+    if (!command) {
+      throw new Error("Usage: mpc job start [--device id] -- <command> [args...]");
     }
-    if (action === "list") {
-      writeJson(await client.listJobs(sessionId));
-      return;
-    }
+    const startRequest = {
+      command,
+      args,
+      cwd: values.cwd,
+      timeoutMs: optionalNumber(values.timeout),
+      shell,
+    };
+    await writeShellOrRemote(
+      values.device,
+      { op: "job.start", ...startRequest },
+      (client, sessionId) => client.startJob(startRequest, sessionId),
+    );
+    return;
+  }
+  if (action === "list") {
+    await writeShellOrRemote(values.device, { op: "job.list" }, (client, sessionId) =>
+      client.listJobs(sessionId),
+    );
+    return;
+  }
 
-    const jobId = values.id ?? positionals[0];
-    if (!jobId) {
-      throw new Error("Usage: mpc job status|logs|wait|stop --id <jobId>");
-    }
-    if (action === "status") {
-      writeJson(await client.getJob(jobId, sessionId));
-      return;
-    }
-    if (action === "logs") {
-      writeJson(
-        await client.jobLogs(
-          jobId,
-          {
-            stream: values.stream as "stdout" | "stderr" | "combined" | undefined,
-            offset: optionalNumber(values.offset),
-            limit: optionalNumber(values.limit),
-            tailBytes: optionalNumber(values.tail),
-          },
-          sessionId,
-        ),
-      );
-      return;
-    }
-    if (action === "wait") {
-      writeJson(await client.waitJob(jobId, optionalNumber(values.timeout) ?? 30_000, sessionId));
-      return;
-    }
-    if (action === "stop") {
-      writeJson(await client.stopJob(jobId, sessionId));
-      return;
-    }
-    throw new Error("Usage: mpc job start|status|logs|wait|stop|list");
-  });
+  if (!jobId) {
+    throw new Error("Usage: mpc job status|logs|wait|stop --id <jobId>");
+  }
+  if (action === "status") {
+    await writeShellOrRemote(values.device, { op: "job.status", jobId }, (client, sessionId) =>
+      client.getJob(jobId, sessionId),
+    );
+    return;
+  }
+  if (action === "logs") {
+    const logsRequest: JobLogsRequest = {
+      stream: values.stream as JobLogsRequest["stream"],
+      offset: optionalNumber(values.offset),
+      limit: optionalNumber(values.limit),
+      tailBytes: optionalNumber(values.tail),
+    };
+    await writeShellOrRemote(
+      values.device,
+      { op: "job.logs", jobId, ...logsRequest },
+      (client, sessionId) => client.jobLogs(jobId, logsRequest, sessionId),
+    );
+    return;
+  }
+  if (action === "wait") {
+    const timeoutMs = optionalNumber(values.timeout) ?? 30_000;
+    await writeShellOrRemote(
+      values.device,
+      { op: "job.wait", jobId, timeoutMs },
+      (client, sessionId) => client.waitJob(jobId, timeoutMs, sessionId),
+      timeoutMs + 10_000,
+    );
+    return;
+  }
+  if (action === "stop") {
+    await writeShellOrRemote(values.device, { op: "job.stop", jobId }, (client, sessionId) =>
+      client.stopJob(jobId, sessionId),
+    );
+    return;
+  }
+  throw new Error("Usage: mpc job start|status|logs|wait|stop|list");
 }
 
 async function runCat(argv: string[]): Promise<void> {
@@ -372,19 +495,15 @@ async function runCat(argv: string[]): Promise<void> {
   if (!remotePath) {
     throw new Error("Usage: mpc cat [--device id] --path <remote-path>");
   }
-  await withRemoteSession(values.device, async (client, sessionId) => {
-    writeJson(
-      await client.readFile(
-        {
-          path: remotePath,
-          offset: optionalNumber(values.offset),
-          limit: optionalNumber(values.limit),
-          encoding: parseFileEncoding(values.encoding),
-        },
-        sessionId,
-      ),
-    );
-  });
+  const readRequest = {
+    path: remotePath,
+    offset: optionalNumber(values.offset),
+    limit: optionalNumber(values.limit),
+    encoding: parseFileEncoding(values.encoding),
+  };
+  await writeShellOrRemote(values.device, { op: "cat", ...readRequest }, (client, sessionId) =>
+    client.readFile(readRequest, sessionId),
+  );
 }
 
 async function runLs(argv: string[]): Promise<void> {
@@ -399,9 +518,9 @@ async function runLs(argv: string[]): Promise<void> {
   if (!remotePath) {
     throw new Error("Usage: mpc ls [--device id] --path <remote-path>");
   }
-  await withRemoteSession(values.device, async (client, sessionId) => {
-    writeJson(await client.listDir(remotePath, sessionId));
-  });
+  await writeShellOrRemote(values.device, { op: "ls", path: remotePath }, (client, sessionId) =>
+    client.listDir(remotePath, sessionId),
+  );
 }
 
 async function runPut(argv: string[]): Promise<void> {
@@ -418,9 +537,12 @@ async function runPut(argv: string[]): Promise<void> {
   if (!localPath || !remotePath) {
     throw new Error("Usage: mpc put [--device id] --local <path> --remote <path>");
   }
-  await withRemoteSession(values.device, async (client, sessionId) => {
-    writeJson(await uploadPath(client, sessionId, localPath, remotePath));
-  });
+  await writeShellOrRemote(
+    values.device,
+    { op: "put", localPath, remotePath },
+    (client, sessionId) => uploadPath(client, sessionId, localPath, remotePath),
+    130_000,
+  );
 }
 
 async function runGet(argv: string[]): Promise<void> {
@@ -437,9 +559,12 @@ async function runGet(argv: string[]): Promise<void> {
     throw new Error("Usage: mpc get [--device id] --remote <path> [--local <path>]");
   }
   const localPath = values.local ?? path.resolve("mpc-downloads", path.basename(remotePath));
-  await withRemoteSession(values.device, async (client, sessionId) => {
-    writeJson(await downloadPath(client, sessionId, remotePath, localPath));
-  });
+  await writeShellOrRemote(
+    values.device,
+    { op: "get", remotePath, localPath },
+    (client, sessionId) => downloadPath(client, sessionId, remotePath, localPath),
+    130_000,
+  );
 }
 
 async function runPs(argv: string[]): Promise<void> {
@@ -450,9 +575,9 @@ async function runPs(argv: string[]): Promise<void> {
       query: { type: "string" },
     },
   });
-  await withRemoteSession(values.device, async (client, sessionId) => {
-    writeJson(await client.listProcesses(values.query, sessionId));
-  });
+  await writeShellOrRemote(values.device, { op: "ps", query: values.query }, (client, sessionId) =>
+    client.listProcesses(values.query, sessionId),
+  );
 }
 
 async function runKill(argv: string[]): Promise<void> {
@@ -469,18 +594,67 @@ async function runKill(argv: string[]): Promise<void> {
   if (!pid) {
     throw new Error("Usage: mpc kill [--device id] --pid <n> [--force]");
   }
-  await withRemoteSession(values.device, async (client, sessionId) => {
-    writeJson(
-      await client.killProcess(
-        {
-          pid: Number(pid),
-          tree: values.tree,
-          force: values.force,
-        },
-        sessionId,
-      ),
-    );
+  const killRequest = {
+    pid: Number(pid),
+    tree: values.tree,
+    force: values.force,
+  };
+  await writeShellOrRemote(values.device, { op: "kill", ...killRequest }, (client, sessionId) =>
+    client.killProcess(killRequest, sessionId),
+  );
+}
+
+async function runShell(argv: string[]): Promise<void> {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      device: { type: "string" },
+    },
   });
+  if (!values.device) {
+    throw new Error("Usage: mpc shell --device <id>");
+  }
+  if (await shellIsRunning(values.device)) {
+    const meta = await readShellMeta(values.device);
+    writeJson({
+      ok: true,
+      reused: true,
+      deviceId: values.device,
+      sessionId: meta?.sessionId,
+      socket: meta?.socketPath,
+      ...(meta ?? {}),
+    });
+    return;
+  }
+
+  await withPeerRuntime(async (runtime) => {
+    const device = runtime.registry.resolve(values.device);
+    const client = runtime.registry.clientFor(device);
+    const session = await client.createControlSession();
+    const handle = await startShellServer({
+      deviceId: device.id,
+      name: device.name,
+      platform: device.platform,
+      sessionId: session.sessionId,
+      client,
+    });
+    writeJson({
+      ok: true,
+      shell: true,
+      deviceId: device.id,
+      name: device.name,
+      platform: device.platform,
+      sessionId: session.sessionId,
+      socket: handle.socketPath,
+    });
+    await new Promise<void>((resolve) => {
+      onShutdown(async () => {
+        await handle.close();
+        await client.endControlSession(session.sessionId).catch(() => undefined);
+        resolve();
+      });
+    });
+  }, values.device);
 }
 
 async function runToken(): Promise<void> {
@@ -577,6 +751,9 @@ async function main(): Promise<void> {
       return;
     case "exec":
       await runExec(rest);
+      return;
+    case "shell":
+      await runShell(rest);
       return;
     case "job":
       await runJob(rest);

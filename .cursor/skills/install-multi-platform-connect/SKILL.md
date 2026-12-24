@@ -131,5 +131,5 @@ Return:
 - Whether MCP is configured
 - Whether `devices` shows authorized peers
 - Any permission or firewall action the user still must do
-- That later tests use `list_devices`, `create_control` or `select_device` to get a `sessionId`, then `screenshot`, `run_command`, `start_command`, file transfer, process tools, and the `computer_*` tools with that `sessionId`
+- That later tests use `list_devices`, then `run_command`, `start_command`, `get_job`, `job_logs`, file transfer, process tools, and the `computer_*` tools with `deviceId`. The MCP process creates and reuses the control session. `create_control` remains available when a `sessionId` is needed.
 - The current `accessMode`, and that whitelist mode needs a matching 6-digit code on both machines

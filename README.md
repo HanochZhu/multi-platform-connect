@@ -135,6 +135,7 @@ From any machine you can also operate another peer:
 ```bash
 npx mpc screenshot --device <device-id> --out remote.png
 npx mpc exec --device <device-id> -- uname -a
+npx mpc shell --device <device-id>
 ```
 
 ### 5. Register a peer manually if discovery fails
@@ -171,7 +172,7 @@ MCP starts the local peer automatically. If a peer is already running on that ma
 | `list_controls` | List control sessions created by this controller |
 | `end_control` | End a control session |
 | `screenshot` | Capture the screen of the device bound to `sessionId` and return the image |
-| `run_command` | Run a command on the device bound to `sessionId` and return the command parameters, stdout, stderr, exit code, and duration |
+| `run_command` | Run a command on `deviceId` or `sessionId` and return the command parameters, stdout, stderr, exit code, and duration |
 | `start_command` | Start a long-running command and return a `jobId` immediately |
 | `get_job` | Query background job status, pid, and exit code |
 | `list_jobs` | List background jobs on the target device |
@@ -192,7 +193,9 @@ MCP starts the local peer automatically. If a peer is already running on that ma
 | `computer_type` | Type text on the device bound to `sessionId` |
 | `computer_key` | Press a key or shortcut on the device bound to `sessionId` |
 
-Each control conversation is identified by a `sessionId`. Call `list_devices`, then `create_control` or `select_device`. The controller receives a `sessionId` and must pass that same id to later screenshot, command, and computer-use tools. A machine can be controlled by only one live session at a time. The same controller can reclaim that session; another controller is rejected until the session ends or expires.
+Each control conversation is identified by a `sessionId`. Call `list_devices`, then pass `deviceId` to later tools. The MCP process creates or reuses one control session per device and keeps it for the life of that MCP process. `create_control` or `select_device` can still return a `sessionId` when a client wants to pass it explicitly. A machine can be controlled by only one live session at a time. The same controller can reclaim that session; another controller is rejected until the session ends or expires.
+
+For command-line work, `npx mpc shell --device <id>` keeps one local process and one control session open. Later `exec`, `job`, and file commands for that device reuse it. Long jobs should use `job start`, then `job logs --tail 2000` or `--offset` instead of a multi-minute `job wait`.
 
 ## Common commands
 
@@ -202,7 +205,9 @@ npx mpc agent                    # Start an equal LAN peer
 npx mpc devices                  # List LAN peers
 npx mpc screenshot --device <id> # Capture a peer screen
 npx mpc exec --device <id> -- uname -a
+npx mpc shell --device <id>      # Keep one control session for later CLI commands
 npx mpc job start --device <id> -- npm test
+npx mpc job logs --device <id> --id <jobId> --tail 2000
 npx mpc get --device <id> --remote artifacts --local ./artifacts
 npx mpc token                    # Print this peer token
 npx mpc peer add <host:port>     # Register a peer manually

@@ -135,6 +135,7 @@ npx mpc devices
 ```bash
 npx mpc screenshot --device <device-id> --out remote.png
 npx mpc exec --device <device-id> -- uname -a
+npx mpc shell --device <device-id>
 ```
 
 ### 5. 検出できないときは手動で登録する
@@ -171,7 +172,7 @@ MCP は起動時にローカルピアを自動で動かします。そのマシ�
 | `list_controls` | この制御側が作成した制御セッションを一覧 |
 | `end_control` | 制御セッションを終了 |
 | `screenshot` | `sessionId` に結び付いたピアの画面を取得して画像を返す |
-| `run_command` | `sessionId` に結び付いたピアでコマンドを実行し、コマンド引数、stdout、stderr、終了コード、所要時間を返す |
+| `run_command` | `deviceId` または `sessionId` のピアでコマンドを実行し、コマンド引数、stdout、stderr、終了コード、所要時間を返す |
 | `start_command` | 長時間コマンドを開始し、すぐに `jobId` を返す |
 | `get_job` | バックグラウンドジョブの状態、pid、終了コードを取得 |
 | `list_jobs` | 対象ピアのバックグラウンドジョブを一覧 |
@@ -192,7 +193,9 @@ MCP は起動時にローカルピアを自動で動かします。そのマシ�
 | `computer_type` | `sessionId` に結び付いたピアで文字を入力 |
 | `computer_key` | `sessionId` に結び付いたピアでキーまたはショートカットを入力 |
 
-制御対話は `sessionId` で区別します。先に `list_devices`、続けて `create_control` または `select_device` を呼び出します。制御側は `sessionId` を受け取り、以降のスクリーンショット、コマンド、コンピュータ操作に同じ id を渡します。1 台のマシンは同時に 1 つの制御セッションだけが操作できます。同じ制御側はそのセッションを再利用でき、別の制御側はセッション終了または期限切れまで拒否されます。
+制御対話は `sessionId` で区別します。先に `list_devices` を呼び、以降のツールには `deviceId` を渡せます。MCP プロセスはデバイスごとに制御セッションを作成または再利用し、その MCP プロセスが生きている間保持します。必要な場合は `create_control` または `select_device` で `sessionId` を受け取り、明示的に渡すこともできます。1 台のマシンは同時に 1 つの制御セッションだけが操作できます。同じ制御側はそのセッションを再利用でき、別の制御側はセッション終了または期限切れまで拒否されます。
+
+コマンドラインでは `npx mpc shell --device <id>` が 1 つのプロセスと 1 つの制御セッションを維持します。以降の `exec`、`job`、ファイル操作はそのセッションを再利用します。長いジョブは `job start` で開始し、`job logs --tail 2000` または `--offset` で増分を読みます。数分かかる `job wait` で操作を止めないでください。
 
 ## よく使うコマンド
 
@@ -202,7 +205,9 @@ npx mpc agent                    # 対等な LAN ピアを起動
 npx mpc devices                  # LAN ピアを一覧
 npx mpc screenshot --device <id> # ピアの画面を取得
 npx mpc exec --device <id> -- uname -a
+npx mpc shell --device <id>      # 以降の CLI コマンドで制御セッションを再利用する
 npx mpc job start --device <id> -- npm test
+npx mpc job logs --device <id> --id <jobId> --tail 2000
 npx mpc get --device <id> --remote artifacts --local ./artifacts
 npx mpc token                    # このピアのトークンを表示
 npx mpc peer add <host:port>     # ピアを手動登録

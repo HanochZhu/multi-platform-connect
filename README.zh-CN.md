@@ -135,6 +135,7 @@ npx mpc devices
 ```bash
 npx mpc screenshot --device <device-id> --out remote.png
 npx mpc exec --device <device-id> -- uname -a
+npx mpc shell --device <device-id>
 ```
 
 ### 5. 发现失败时手动登记
@@ -171,7 +172,7 @@ MCP 启动时会自动运行本机节点。若本机已经单独启动了节点�
 | `list_controls` | 列出本控制端已创建的控制会话 |
 | `end_control` | 结束一次控制会话 |
 | `screenshot` | 截取 `sessionId` 绑定节点的屏幕并返回图片 |
-| `run_command` | 在 `sessionId` 绑定的节点执行命令，返回命令参数、stdout、stderr、退出码和耗时 |
+| `run_command` | 在 `deviceId` 或 `sessionId` 对应节点执行命令，返回命令参数、stdout、stderr、退出码和耗时 |
 | `start_command` | 启动长时间运行的命令，并立即返回 `jobId` |
 | `get_job` | 查询后台任务状态、pid 和退出码 |
 | `list_jobs` | 列出目标节点上的后台任务 |
@@ -192,7 +193,9 @@ MCP 启动时会自动运行本机节点。若本机已经单独启动了节点�
 | `computer_type` | 在 `sessionId` 绑定节点输入文字 |
 | `computer_key` | 在 `sessionId` 绑定节点按键或快捷键 |
 
-每一次控制对话都用 `sessionId` 区分。先 `list_devices`，再 `create_control` 或 `select_device`。控制者会拿到一个 `sessionId`，后续截屏、命令和键鼠操作都要带上同一个 id。一台机器同一时间只能被一个控制会话控制。同一控制者可以重新拿到当前会话；其他控制者会被拒绝，直到该会话结束或过期。
+每一次控制对话都用 `sessionId` 区分。先 `list_devices`，后续工具可以直接传 `deviceId`。MCP 进程会为每台设备创建或复用一条控制会话，并在该 MCP 进程存活期间一直保留。需要时仍可用 `create_control` 或 `select_device` 拿到 `sessionId` 再显式传入。一台机器同一时间只能被一个控制会话控制。同一控制者可以重新拿到当前会话；其他控制者会被拒绝，直到该会话结束或过期。
+
+命令行可以用 `npx mpc shell --device <id>` 在本机保持一个进程和一条控制会话。之后对该设备的 `exec`、`job` 和文件命令都会走这条会话。长任务用 `job start` 启动后，用 `job logs --tail 2000` 或 `--offset` 看新增输出，不要用长达数分钟的 `job wait` 堵住当前操作。
 
 ## 常用命令
 
@@ -202,7 +205,9 @@ npx mpc agent                    # 启动平权局域网节点
 npx mpc devices                  # 列出局域网节点
 npx mpc screenshot --device <id> # 截取某个节点屏幕
 npx mpc exec --device <id> -- uname -a
+npx mpc shell --device <id>      # 保持一条控制会话，供后续 CLI 命令复用
 npx mpc job start --device <id> -- npm test
+npx mpc job logs --device <id> --id <jobId> --tail 2000
 npx mpc get --device <id> --remote artifacts --local ./artifacts
 npx mpc token                    # 打印本机 token
 npx mpc peer add <host:port>     # 手动登记节点

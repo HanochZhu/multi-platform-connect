@@ -115,18 +115,16 @@ function imageResult(
   };
 }
 
-async function resolveSessionDevice(
-  runtime: McpRuntime,
-  sessionId: string,
-): Promise<DeviceRecord> {
-  await runtime.registry.refresh();
-  const conversation = runtime.conversations.require(sessionId);
-  const device = runtime.registry.get(conversation.deviceId);
-  if (!device) {
-    throw new Error(
-      `Control session "${sessionId}" points to a device that is no longer listed. Call create_control again.`,
-    );
-  }
+interface SessionBinding {
+  sessionId?: string;
+  deviceId?: string;
+}
+
+function isReadyDevice(device: DeviceRecord | undefined): device is DeviceRecord {
+  return Boolean(device?.online && device.authorized);
+}
+
+function assertDeviceReady(device: DeviceRecord, sessionId?: string): DeviceRecord {
   if (!device.online) {
     throw new Error(`Device "${device.name}" is offline.`);
   }
@@ -135,15 +133,100 @@ async function resolveSessionDevice(
       `Device "${device.name}" is reachable but the first connection did not complete.`,
     );
   }
+  if (sessionId && !device.id) {
+    throw new Error(
+      `Control session "${sessionId}" points to a device that is no longer listed. Call create_control again.`,
+    );
+  }
   return device;
 }
 
-async function withSessionTool<T>(
+async function lookupDevice(runtime: McpRuntime, deviceId?: string): Promise<DeviceRecord> {
+  if (deviceId) {
+    if (isReadyDevice(runtime.registry.get(deviceId))) {
+      return runtime.registry.select(deviceId);
+    }
+  } else {
+    const selectedId = runtime.registry.getSelectedId();
+    const selected = selectedId ? runtime.registry.get(selectedId) : undefined;
+    if (isReadyDevice(selected)) {
+      return selected;
+    }
+    const available = runtime.registry.list().filter(isReadyDevice);
+    if (available.length === 1) {
+      return runtime.registry.select(available[0].id);
+    }
+  }
+  await runtime.registry.refresh();
+  return assertDeviceReady(runtime.registry.resolve(deviceId));
+}
+
+function isUnknownSessionError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return (
+    message.includes("Unknown or expired control session") ||
+    message.includes("Unknown control session")
+  );
+}
+
+async function rememberControlSession(
   runtime: McpRuntime,
-  sessionId: string,
-  run: (device: DeviceRecord) => Promise<T>,
+  device: DeviceRecord,
+): Promise<string> {
+  const created = await runtime.registry.clientFor(device).createControlSession();
+  runtime.conversations.forgetDevice(device.id);
+  runtime.conversations.remember({
+    sessionId: created.sessionId,
+    deviceId: device.id,
+    createdAt: created.createdAt,
+  });
+  runtime.registry.select(device.id);
+  return created.sessionId;
+}
+
+async function ensureBoundSession(
+  runtime: McpRuntime,
+  binding: SessionBinding,
+): Promise<{ sessionId: string; device: DeviceRecord }> {
+  if (binding.sessionId) {
+    const conversation = runtime.conversations.require(binding.sessionId);
+    const cached = runtime.registry.get(conversation.deviceId);
+    if (cached) {
+      return {
+        sessionId: conversation.sessionId,
+        device: assertDeviceReady(cached, conversation.sessionId),
+      };
+    }
+    return {
+      sessionId: conversation.sessionId,
+      device: await lookupDevice(runtime, conversation.deviceId),
+    };
+  }
+
+  const device = await lookupDevice(runtime, binding.deviceId);
+  const existing = runtime.conversations.findByDeviceId(device.id);
+  const sessionId = existing?.sessionId ?? (await rememberControlSession(runtime, device));
+  return { sessionId, device };
+}
+
+async function withBoundSessionTool<T>(
+  runtime: McpRuntime,
+  binding: SessionBinding,
+  run: (device: DeviceRecord, sessionId: string) => Promise<T>,
 ): Promise<T | ReturnType<typeof errorResult>> {
-  return withToolErrors(async () => run(await resolveSessionDevice(runtime, sessionId)));
+  return withToolErrors(async () => {
+    const bound = await ensureBoundSession(runtime, binding);
+    try {
+      return await run(bound.device, bound.sessionId);
+    } catch (error) {
+      if (binding.sessionId || !isUnknownSessionError(error)) {
+        throw error;
+      }
+      runtime.conversations.forget(bound.sessionId);
+      const sessionId = await rememberControlSession(runtime, bound.device);
+      return run(bound.device, sessionId);
+    }
+  });
 }
 
 function sessionResult<T extends object>(
@@ -175,28 +258,22 @@ async function createControl(
   runtime: McpRuntime,
   deviceId: string | undefined,
 ): Promise<ReturnType<typeof textResult>> {
-  await runtime.registry.refresh();
-  const device = runtime.registry.resolve(deviceId);
-  const created = await runtime.registry.clientFor(device).createControlSession();
-  runtime.conversations.remember({
-    sessionId: created.sessionId,
-    deviceId: device.id,
-    createdAt: created.createdAt,
-  });
+  const bound = await ensureBoundSession(runtime, { deviceId });
+  const conversation = runtime.conversations.require(bound.sessionId);
   return textResult({
-    sessionId: created.sessionId,
-    selected: summarize(device),
-    createdAt: created.createdAt,
-    message: `Created control session ${created.sessionId} for ${device.name} (${device.platform}/${device.arch}). Pass this sessionId on later screenshot, command, and computer-use calls.`,
+    sessionId: bound.sessionId,
+    selected: summarize(bound.device),
+    createdAt: conversation.createdAt,
+    message: `Control session ${bound.sessionId} is ready for ${bound.device.name} (${bound.device.platform}/${bound.device.arch}). Later tools can pass this sessionId, or just deviceId.`,
   });
 }
 
 async function computerInput(
   runtime: McpRuntime,
-  sessionId: string,
+  binding: SessionBinding,
   request: InputRequest,
 ): Promise<ReturnType<typeof textResult> | ReturnType<typeof errorResult>> {
-  return withSessionTool(runtime, sessionId, async (device) => {
+  return withBoundSessionTool(runtime, binding, async (device, sessionId) => {
     const result = await runtime.registry.clientFor(device).input(request, 15_000, sessionId);
     return textResult({ sessionId, device: summarize(device), result });
   });
@@ -281,7 +358,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Create control session",
       description:
-        "Start the only allowed control session on a LAN device and return a sessionId. A device can be controlled by one session at a time. Pass the same sessionId to later screenshot, command, and computer-use tools.",
+        "Start or reuse the control session on a LAN device and return a sessionId. Later tools can pass this sessionId, or just deviceId. A device can be controlled by one session at a time.",
       inputSchema: z.object({
         deviceId: z
           .string()
@@ -297,7 +374,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Select test device",
       description:
-        "Choose a device and create a control session for it. Returns a sessionId that later screenshot, command, and computer-use calls must include.",
+        "Choose a device and create or reuse a control session for it. Later tools can pass the returned sessionId, or just this deviceId.",
       inputSchema: z.object({
         deviceId: z.string().describe("Device id from list_devices"),
       }),
@@ -363,7 +440,18 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
 
   const sessionIdSchema = z
     .string()
-    .describe("sessionId returned by create_control or select_device for this conversation");
+    .optional()
+    .describe(
+      "Optional sessionId from create_control or select_device. When omitted, the MCP process reuses or creates a session for deviceId.",
+    );
+  const deviceIdSchema = z
+    .string()
+    .optional()
+    .describe("Target device id from list_devices. Used when sessionId is omitted.");
+  const sessionBindingSchema = {
+    sessionId: sessionIdSchema,
+    deviceId: deviceIdSchema,
+  };
   const coordinateSpaceSchema = z
     .enum(["pixel", "point"])
     .optional()
@@ -374,17 +462,17 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Capture device screenshot",
       description:
-        "Capture the screen of the device bound to sessionId and return the image. Create the session with create_control first.",
+        "Capture the screen of a LAN device and return the image. Pass deviceId, or sessionId if you already have one. The MCP process reuses the same control session.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
       }),
     },
-    async ({ sessionId }) =>
-      withSessionTool(runtime, sessionId, async (device) => {
-        const shot = await runtime.registry.clientFor(device).screenshot(20_000, sessionId);
+    async ({ sessionId, deviceId }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
+        const shot = await runtime.registry.clientFor(device).screenshot(20_000, boundSessionId);
         return imageResult(
           {
-            sessionId,
+            sessionId: boundSessionId,
             deviceId: device.id,
             name: device.name,
             platform: device.platform,
@@ -400,15 +488,15 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Run command on device",
       description:
-        "Run a command on the device bound to sessionId and return the invoked command parameters plus stdout, stderr, exit code, and duration.",
+        "Run a command on a LAN device and return the invoked command parameters plus stdout, stderr, exit code, and duration. Pass deviceId; sessionId is optional because this MCP process keeps one control session per device.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         ...commandFields,
         timeoutMs: z.number().int().positive().optional().describe("Timeout in milliseconds, default 60000"),
       }),
     },
-    async ({ sessionId, command, args, cwd, timeoutMs, env, shell }) =>
-      withSessionTool(runtime, sessionId, async (device) => {
+    async ({ sessionId, deviceId, command, args, cwd, timeoutMs, env, shell }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
         const result = await runtime.registry.clientFor(device).exec(
           {
             command,
@@ -419,10 +507,10 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
             shell,
           },
           undefined,
-          sessionId,
+          boundSessionId,
         );
         return textResult({
-          sessionId,
+          sessionId: boundSessionId,
           device: summarize(device),
           request: {
             command,
@@ -442,9 +530,9 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Start background command",
       description:
-        "Start a long-running command on the device bound to sessionId and return immediately with a jobId. Use get_job, job_logs, wait_job, and stop_job to follow it. Unlike run_command, this does not kill the process after 60 seconds.",
+        "Start a long-running command and return immediately with a jobId. Use get_job and job_logs to follow it. Do not block the conversation on wait_job for multi-minute builds. Pass deviceId; sessionId is optional.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         ...commandFields,
         timeoutMs: z
           .number()
@@ -454,13 +542,13 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
           .describe("Optional timeout in milliseconds. Omit to let the job run until it exits or is stopped."),
       }),
     },
-    async ({ sessionId, command, args, cwd, timeoutMs, env, shell }) =>
-      withSessionTool(runtime, sessionId, async (device) => {
+    async ({ sessionId, deviceId, command, args, cwd, timeoutMs, env, shell }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
         const job = await runtime.registry.clientFor(device).startJob(
           { command, args, cwd, timeoutMs, env, shell },
-          sessionId,
+          boundSessionId,
         );
-        return sessionResult(sessionId, device, { job });
+        return sessionResult(boundSessionId, device, { job });
       }),
   );
 
@@ -471,15 +559,15 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
       description:
         "Return status, pid, and exit code for a background job started with start_command.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         jobId: jobIdSchema,
       }),
       annotations: { readOnlyHint: true },
     },
-    async ({ sessionId, jobId }) =>
-      withSessionTool(runtime, sessionId, async (device) => {
-        const job = await runtime.registry.clientFor(device).getJob(jobId, sessionId);
-        return sessionResult(sessionId, device, { job });
+    async ({ sessionId, deviceId, jobId }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
+        const job = await runtime.registry.clientFor(device).getJob(jobId, boundSessionId);
+        return sessionResult(boundSessionId, device, { job });
       }),
   );
 
@@ -487,16 +575,16 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     "list_jobs",
     {
       title: "List background jobs",
-      description: "List background jobs on the device bound to sessionId.",
+      description: "List background jobs on the target device.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
       }),
       annotations: { readOnlyHint: true },
     },
-    async ({ sessionId }) =>
-      withSessionTool(runtime, sessionId, async (device) => {
-        const result = await runtime.registry.clientFor(device).listJobs(sessionId);
-        return sessionResult(sessionId, device, result);
+    async ({ sessionId, deviceId }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
+        const result = await runtime.registry.clientFor(device).listJobs(boundSessionId);
+        return sessionResult(boundSessionId, device, result);
       }),
   );
 
@@ -505,9 +593,9 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Read background job logs",
       description:
-        "Read stdout, stderr, or combined logs for a background job. Use offset/nextOffset to follow output while the job is running, or tailBytes to fetch the last part of a long build or E2E log.",
+        "Read stdout, stderr, or combined logs for a background job. Use offset/nextOffset to follow only new output, or tail/tailBytes to fetch the last part of a long build or E2E log.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         jobId: jobIdSchema,
         stream: z.enum(["stdout", "stderr", "combined"]).optional(),
         offset: z.number().int().nonnegative().optional().describe("Byte offset to start reading from"),
@@ -518,17 +606,23 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
           .positive()
           .optional()
           .describe("If set, return the last N bytes instead of reading from offset"),
+        tail: z
+          .number()
+          .int()
+          .positive()
+          .optional()
+          .describe("Alias of tailBytes. Use 2000 to inspect the latest build or test output."),
       }),
       annotations: { readOnlyHint: true },
     },
-    async ({ sessionId, jobId, stream, offset, limit, tailBytes }) =>
-      withSessionTool(runtime, sessionId, async (device) => {
+    async ({ sessionId, deviceId, jobId, stream, offset, limit, tailBytes, tail }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
         const logs = await runtime.registry.clientFor(device).jobLogs(
           jobId,
-          { stream, offset, limit, tailBytes },
-          sessionId,
+          { stream, offset, limit, tailBytes: tailBytes ?? tail },
+          boundSessionId,
         );
-        return sessionResult(sessionId, device, { logs });
+        return sessionResult(boundSessionId, device, { logs });
       }),
   );
 
@@ -537,9 +631,9 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Wait for background job",
       description:
-        "Wait until a background job exits or the wait timeout elapses. Returns the latest job status, including exitCode when the process has finished.",
+        "Wait until a background job exits or the wait timeout elapses. Prefer get_job plus job_logs for long builds instead of waiting for minutes.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         jobId: jobIdSchema,
         timeoutMs: z
           .number()
@@ -549,12 +643,12 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
           .describe("How long to wait in milliseconds, default 30000, max 120000"),
       }),
     },
-    async ({ sessionId, jobId, timeoutMs }) =>
-      withSessionTool(runtime, sessionId, async (device) => {
+    async ({ sessionId, deviceId, jobId, timeoutMs }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
         const job = await runtime.registry
           .clientFor(device)
-          .waitJob(jobId, timeoutMs ?? 30_000, sessionId);
-        return sessionResult(sessionId, device, { job });
+          .waitJob(jobId, timeoutMs ?? 30_000, boundSessionId);
+        return sessionResult(boundSessionId, device, { job });
       }),
   );
 
@@ -564,14 +658,14 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
       title: "Stop background job",
       description: "Stop a background job and its child processes, then return the latest job status.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         jobId: jobIdSchema,
       }),
     },
-    async ({ sessionId, jobId }) =>
-      withSessionTool(runtime, sessionId, async (device) => {
-        const job = await runtime.registry.clientFor(device).stopJob(jobId, sessionId);
-        return sessionResult(sessionId, device, { job });
+    async ({ sessionId, deviceId, jobId }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
+        const job = await runtime.registry.clientFor(device).stopJob(jobId, boundSessionId);
+        return sessionResult(boundSessionId, device, { job });
       }),
   );
 
@@ -580,9 +674,9 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Read remote file",
       description:
-        "Read a chunk of a file on the device bound to sessionId. Use offset and limit for large logs or JSON artifacts instead of dumping the whole file through command stdout.",
+        "Read a chunk of a file on the target device. Use offset and limit for large logs or JSON artifacts instead of dumping the whole file through command stdout.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         path: z.string().describe("Absolute or relative path on the target device"),
         offset: z.number().int().nonnegative().optional(),
         limit: z.number().int().positive().optional(),
@@ -590,13 +684,13 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
       }),
       annotations: { readOnlyHint: true },
     },
-    async ({ sessionId, path: filePath, offset, limit, encoding }) =>
-      withSessionTool(runtime, sessionId, async (device) => {
+    async ({ sessionId, deviceId, path: filePath, offset, limit, encoding }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
         const file = await runtime.registry.clientFor(device).readFile(
           { path: filePath, offset, limit, encoding },
-          sessionId,
+          boundSessionId,
         );
-        return sessionResult(sessionId, device, { file });
+        return sessionResult(boundSessionId, device, { file });
       }),
   );
 
@@ -605,17 +699,17 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "List remote directory",
       description:
-        "List files in a directory on the device bound to sessionId, including E2E artifact folders.",
+        "List files in a directory on the target device, including E2E artifact folders.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         path: z.string().describe("Directory path on the target device"),
       }),
       annotations: { readOnlyHint: true },
     },
-    async ({ sessionId, path: dirPath }) =>
-      withSessionTool(runtime, sessionId, async (device) => {
-        const listing = await runtime.registry.clientFor(device).listDir(dirPath, sessionId);
-        return sessionResult(sessionId, device, { listing });
+    async ({ sessionId, deviceId, path: dirPath }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
+        const listing = await runtime.registry.clientFor(device).listDir(dirPath, boundSessionId);
+        return sessionResult(boundSessionId, device, { listing });
       }),
   );
 
@@ -624,22 +718,22 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Upload file or directory",
       description:
-        "Copy a local file or directory from this controller machine to the device bound to sessionId. Directories are uploaded recursively.",
+        "Copy a local file or directory from this controller machine to the target device. Directories are uploaded recursively.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         localPath: z.string().describe("File or directory on the controller machine"),
         remotePath: z.string().describe("Destination path on the target device"),
       }),
     },
-    async ({ sessionId, localPath, remotePath }) =>
-      withSessionTool(runtime, sessionId, async (device) => {
+    async ({ sessionId, deviceId, localPath, remotePath }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
         const result = await uploadPath(
           runtime.registry.clientFor(device),
-          sessionId,
+          boundSessionId,
           localPath,
           remotePath,
         );
-        return sessionResult(sessionId, device, { result });
+        return sessionResult(boundSessionId, device, { result });
       }),
   );
 
@@ -648,9 +742,9 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Download file or directory",
       description:
-        "Copy a remote file or directory from the device bound to sessionId onto this controller machine. Directories are downloaded recursively so screenshots, failure images, and logs can be retrieved as files.",
+        "Copy a remote file or directory from the target device onto this controller machine. Directories are downloaded recursively so screenshots, failure images, and logs can be retrieved as files.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         remotePath: z.string().describe("File or directory on the target device"),
         localPath: z
           .string()
@@ -658,17 +752,17 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
           .describe("Destination on the controller machine. Defaults to ./mpc-downloads/<name>"),
       }),
     },
-    async ({ sessionId, remotePath, localPath }) =>
-      withSessionTool(runtime, sessionId, async (device) => {
+    async ({ sessionId, deviceId, remotePath, localPath }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
         const destination =
           localPath?.trim() || path.resolve("mpc-downloads", path.basename(remotePath));
         const result = await downloadPath(
           runtime.registry.clientFor(device),
-          sessionId,
+          boundSessionId,
           remotePath,
           destination,
         );
-        return sessionResult(sessionId, device, { result });
+        return sessionResult(boundSessionId, device, { result });
       }),
   );
 
@@ -677,17 +771,17 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "List remote processes",
       description:
-        "List processes on the device bound to sessionId. Use query to filter by name or command line before stopping leftover test processes.",
+        "List processes on the target device. Use query to filter by name or command line before stopping leftover test processes.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         query: z.string().optional().describe("Optional case-insensitive filter for name or command"),
       }),
       annotations: { readOnlyHint: true },
     },
-    async ({ sessionId, query }) =>
-      withSessionTool(runtime, sessionId, async (device) => {
-        const result = await runtime.registry.clientFor(device).listProcesses(query, sessionId);
-        return sessionResult(sessionId, device, result);
+    async ({ sessionId, deviceId, query }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
+        const result = await runtime.registry.clientFor(device).listProcesses(query, boundSessionId);
+        return sessionResult(boundSessionId, device, result);
       }),
   );
 
@@ -696,20 +790,20 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Kill remote process",
       description:
-        "Stop a process on the device bound to sessionId. List processes first and pass the exact pid so existing sessions are left alone. tree defaults to true.",
+        "Stop a process on the target device. List processes first and pass the exact pid so existing sessions are left alone. tree defaults to true.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         pid: z.number().int().positive().describe("Process id from list_processes"),
         tree: z.boolean().optional().describe("Also stop child processes. Default true."),
         force: z.boolean().optional().describe("Force kill if the process ignores a graceful stop"),
       }),
     },
-    async ({ sessionId, pid, tree, force }) =>
-      withSessionTool(runtime, sessionId, async (device) => {
+    async ({ sessionId, deviceId, pid, tree, force }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
         const result = await runtime.registry
           .clientFor(device)
-          .killProcess({ pid, tree, force }, sessionId);
-        return sessionResult(sessionId, device, { result });
+          .killProcess({ pid, tree, force }, boundSessionId);
+        return sessionResult(boundSessionId, device, { result });
       }),
   );
 
@@ -718,21 +812,21 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Observe remote desktop",
       description:
-        "Capture the remote screen for sessionId and return display size plus cursor position. Coordinates for later computer-use actions default to screenshot pixels.",
+        "Capture the remote screen and return display size plus cursor position. Coordinates for later computer-use actions default to screenshot pixels.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
       }),
     },
-    async ({ sessionId }) =>
-      withSessionTool(runtime, sessionId, async (device) => {
+    async ({ sessionId, deviceId }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
         const client = runtime.registry.clientFor(device);
         const [display, shot] = await Promise.all([
-          client.display(5_000, sessionId),
-          client.screenshot(20_000, sessionId),
+          client.display(5_000, boundSessionId),
+          client.screenshot(20_000, boundSessionId),
         ]);
         return imageResult(
           {
-            sessionId,
+            sessionId: boundSessionId,
             device: summarize(device),
             display,
             screenshot: shotMeta(shot),
@@ -746,16 +840,16 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     "computer_move",
     {
       title: "Move remote mouse",
-      description: "Move the mouse on the device bound to sessionId. Default coordinates are screenshot pixels.",
+      description: "Move the mouse on the target device. Default coordinates are screenshot pixels.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         x: z.number().describe("Target X"),
         y: z.number().describe("Target Y"),
         coordinateSpace: coordinateSpaceSchema,
       }),
     },
-    async ({ sessionId, x, y, coordinateSpace }) =>
-      computerInput(runtime, sessionId, { action: "move", x, y, coordinateSpace }),
+    async ({ sessionId, deviceId, x, y, coordinateSpace }) =>
+      computerInput(runtime, { sessionId, deviceId }, { action: "move", x, y, coordinateSpace }),
   );
 
   server.registerTool(
@@ -763,9 +857,9 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Click remote mouse",
       description:
-        "Click on the device bound to sessionId. Omit x/y to click at the current cursor. Default coordinates are screenshot pixels.",
+        "Click on the target device. Omit x/y to click at the current cursor. Default coordinates are screenshot pixels.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         x: z.number().optional().describe("Target X"),
         y: z.number().optional().describe("Target Y"),
         button: z.enum(["left", "right", "middle"]).optional(),
@@ -773,24 +867,21 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
         coordinateSpace: coordinateSpaceSchema,
       }),
     },
-    async ({ sessionId, x, y, button, clickCount, coordinateSpace }) =>
-      computerInput(runtime, sessionId, {
-        action: "click",
-        x,
-        y,
-        button,
-        clickCount,
-        coordinateSpace,
-      }),
+    async ({ sessionId, deviceId, x, y, button, clickCount, coordinateSpace }) =>
+      computerInput(
+        runtime,
+        { sessionId, deviceId },
+        { action: "click", x, y, button, clickCount, coordinateSpace },
+      ),
   );
 
   server.registerTool(
     "computer_drag",
     {
       title: "Drag on remote desktop",
-      description: "Drag from one point to another on the device bound to sessionId. Default coordinates are screenshot pixels.",
+      description: "Drag from one point to another on the target device. Default coordinates are screenshot pixels.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         fromX: z.number(),
         fromY: z.number(),
         toX: z.number(),
@@ -799,25 +890,21 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
         coordinateSpace: coordinateSpaceSchema,
       }),
     },
-    async ({ sessionId, fromX, fromY, toX, toY, button, coordinateSpace }) =>
-      computerInput(runtime, sessionId, {
-        action: "drag",
-        fromX,
-        fromY,
-        toX,
-        toY,
-        button,
-        coordinateSpace,
-      }),
+    async ({ sessionId, deviceId, fromX, fromY, toX, toY, button, coordinateSpace }) =>
+      computerInput(
+        runtime,
+        { sessionId, deviceId },
+        { action: "drag", fromX, fromY, toX, toY, button, coordinateSpace },
+      ),
   );
 
   server.registerTool(
     "computer_scroll",
     {
       title: "Scroll remote desktop",
-      description: "Scroll on the device bound to sessionId. Positive deltaY scrolls up on macOS line units.",
+      description: "Scroll on the target device. Positive deltaY scrolls up on macOS line units.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         x: z.number().optional(),
         y: z.number().optional(),
         deltaX: z.number().optional(),
@@ -825,28 +912,26 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
         coordinateSpace: coordinateSpaceSchema,
       }),
     },
-    async ({ sessionId, x, y, deltaX, deltaY, coordinateSpace }) =>
-      computerInput(runtime, sessionId, {
-        action: "scroll",
-        x,
-        y,
-        deltaX,
-        deltaY,
-        coordinateSpace,
-      }),
+    async ({ sessionId, deviceId, x, y, deltaX, deltaY, coordinateSpace }) =>
+      computerInput(
+        runtime,
+        { sessionId, deviceId },
+        { action: "scroll", x, y, deltaX, deltaY, coordinateSpace },
+      ),
   );
 
   server.registerTool(
     "computer_type",
     {
       title: "Type on remote device",
-      description: "Type a text string on the device bound to sessionId using keyboard events.",
+      description: "Type a text string on the target device using keyboard events.",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         text: z.string().describe("Text to type"),
       }),
     },
-    async ({ sessionId, text }) => computerInput(runtime, sessionId, { action: "type", text }),
+    async ({ sessionId, deviceId, text }) =>
+      computerInput(runtime, { sessionId, deviceId }, { action: "type", text }),
   );
 
   server.registerTool(
@@ -854,9 +939,9 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Press remote key",
       description:
-        "Press a key or shortcut on the device bound to sessionId, for example key=return or key=c with modifiers=[command].",
+        "Press a key or shortcut on the target device, for example key=return or key=c with modifiers=[command].",
       inputSchema: z.object({
-        sessionId: sessionIdSchema,
+        ...sessionBindingSchema,
         key: z.string().describe("Key name such as return, tab, escape, left, a"),
         modifiers: z
           .array(z.string())
@@ -864,8 +949,8 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
           .describe("Modifiers: command, shift, option, control"),
       }),
     },
-    async ({ sessionId, key, modifiers }) =>
-      computerInput(runtime, sessionId, { action: "key", key, modifiers }),
+    async ({ sessionId, deviceId, key, modifiers }) =>
+      computerInput(runtime, { sessionId, deviceId }, { action: "key", key, modifiers }),
   );
 
   return server;

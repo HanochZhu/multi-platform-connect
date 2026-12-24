@@ -63,6 +63,8 @@ describe("control sessions", () => {
     conversations.forget("session-a");
     assert.throws(() => conversations.require("session-a"), /create_control/);
     assert.equal(conversations.require("session-b").deviceId, "mac");
+    assert.equal(conversations.findByDeviceId("mac")?.sessionId, "session-b");
+    assert.equal(conversations.findByDeviceId("windows"), undefined);
   });
 
   it("returns a session id to the controller and rejects unknown sessions", async () => {

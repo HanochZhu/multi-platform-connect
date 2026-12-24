@@ -32,5 +32,6 @@ describe("mpc cli", () => {
     assert.match(result.stderr, /mpc agent/);
     assert.match(result.stderr, /mpc devices/);
     assert.match(result.stderr, /mpc update/);
+    assert.match(result.stderr, /mpc shell --device id/);
   });
 });
