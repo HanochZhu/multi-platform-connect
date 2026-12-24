@@ -7,8 +7,10 @@
 Paste this sentence to Cursor or another agent:
 
 ```text
-Install multi-platform-connect from https://github.com/HanochZhu/multi-platform-connect for LAN cross-platform testing: confirm Node.js 20+, clone the repo, run npm install, configure MCP to run `npx tsx src/cli.ts mcp` in that repo, start the local peer, write any shared token I provide into `~/.multi-platform-connect/config.json` or `MPC_TOKEN`, and if I do not provide a token, generate one and send it back to me; then report the install path, token, LAN address, port 17890, and how you will use list_devices, screenshot, run_command, and computer-use tools. On macOS, remind me to grant Screen Recording and Accessibility permissions to the terminal or Node.
+Install multi-platform-connect from https://github.com/HanochZhu/multi-platform-connect. Confirm Node.js 20+, clone the repo, then follow `.cursor/skills/install-multi-platform-connect/SKILL.md` to install dependencies, configure MCP, share or create the token, start the local peer, and verify devices. If I provide a shared token, use it; otherwise send the generated token back to me. Report the install path, token, LAN address, and port 17890.
 ```
+
+After the repo is cloned, the agent should use that skill as the install procedure.
 
 LAN MCP toolkit for cross-platform testing. Every machine is an equal peer: it can control other devices, and other devices can control it. Each peer captures screenshots, runs commands, and accepts computer-use actions. Any machine can also start the MCP server so Cursor or a similar agent can discover peers, pick a target, and operate it.
 
@@ -47,7 +49,7 @@ Follow these steps on every machine that should join the LAN. Each machine uses 
 
 ### 1. Clone the repo and install dependencies
 
-Paste the [one-line install for agents](#one-line-install-for-agents) at the top of this README to Cursor or another agent.
+Paste the [one-line install for agents](#one-line-install-for-agents) at the top of this README to Cursor or another agent. After clone, the agent follows `.cursor/skills/install-multi-platform-connect/SKILL.md`.
 
 ### 2. Share the token
 
