@@ -2,13 +2,13 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
-## Quick install
+## One-line install for agents
 
-```bash
-git clone https://github.com/HanochZhu/multi-platform-connect.git && cd multi-platform-connect && npm install
+Paste this sentence to Cursor or another agent:
+
+```text
+Install multi-platform-connect from https://github.com/HanochZhu/multi-platform-connect for LAN cross-platform testing: confirm Node.js 20+, clone the repo, run npm install, configure MCP to run `npx tsx src/cli.ts mcp` in that repo, start the local peer, write any shared token I provide into `~/.multi-platform-connect/config.json` or `MPC_TOKEN`, and if I do not provide a token, generate one and send it back to me; then report the install path, token, LAN address, port 17890, and how you will use list_devices, screenshot, run_command, and computer-use tools. On macOS, remind me to grant Screen Recording and Accessibility permissions to the terminal or Node.
 ```
-
-Requires Node.js 20 or later.
 
 LAN MCP toolkit for cross-platform testing. Every machine is an equal peer: it can control other devices, and other devices can control it. Each peer captures screenshots, runs commands, and accepts computer-use actions. Any machine can also start the MCP server so Cursor or a similar agent can discover peers, pick a target, and operate it.
 
@@ -47,7 +47,7 @@ Follow these steps on every machine that should join the LAN. Each machine uses 
 
 ### 1. Clone the repo and install dependencies
 
-Use the [quick install](#quick-install) command at the top of this README.
+Paste the [one-line install for agents](#one-line-install-for-agents) at the top of this README to Cursor or another agent.
 
 ### 2. Share the token
 

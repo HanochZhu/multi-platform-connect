@@ -2,13 +2,13 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
-## ワンライナーインストール
+## エージェント向けワンライナーインストール
 
-```bash
-git clone https://github.com/HanochZhu/multi-platform-connect.git && cd multi-platform-connect && npm install
+次の一文を Cursor などのエージェントに貼り付けてください:
+
+```text
+LAN 上のクロスプラットフォーム試験用に https://github.com/HanochZhu/multi-platform-connect から multi-platform-connect をインストールしてください。Node.js 20 以降があることを確認し、リポジトリをクローンして npm install を実行し、そのリポジトリで `npx tsx src/cli.ts mcp` を動かすよう MCP を設定し、ローカルピアを起動してください。共有トークンを渡した場合は `~/.multi-platform-connect/config.json` または `MPC_TOKEN` に書き込み、渡していない場合は生成したトークンを私に返してください。完了後、インストール先、トークン、LAN アドレス、ポート 17890、および list_devices、screenshot、run_command、コンピュータ操作ツールの使い方を報告してください。macOS では、ターミナルまたは Node に画面収録とアクセシビリティ権限を付与するよう私に伝えてください。
 ```
-
-Node.js 20 以降が必要です。
 
 LAN 上でクロスプラットフォーム試験を行うための MCP ツールです。すべてのマシンは対等なピアであり、ほかのデバイスを制御することも、ほかのデバイスから制御されることもできます。各ピアはスクリーンショット取得、コマンド実行、コンピュータ操作を受け付けます。どのマシンでも MCP サーバーを起動でき、Cursor などの環境にあるエージェントがピアの検出、対象選択、操作を行えます。
 
@@ -47,7 +47,7 @@ LAN に参加する各マシンで、次の手順を実行します。インス�
 
 ### 1. リポジトリを取得して依存関係を入れる
 
-この README 先頭の[ワンライナーインストール](#ワンライナーインストール)を実行してください。
+この README 先頭の[エージェント向けワンライナーインストール](#エージェント向けワンライナーインストール)をエージェントに貼り付けてください。
 
 ### 2. 共有トークンを合わせる
 

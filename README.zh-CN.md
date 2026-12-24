@@ -2,13 +2,13 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md)
 
-## 一句话安装
+## 一句话安装（发给 Agent）
 
-```bash
-git clone https://github.com/HanochZhu/multi-platform-connect.git && cd multi-platform-connect && npm install
+把下面这句话发给 Cursor 或其他 Agent：
+
+```text
+请安装 multi-platform-connect，供你做局域网跨平台测试。仓库地址是 https://github.com/HanochZhu/multi-platform-connect 。请确认本机已安装 Node.js 20 或更高版本，然后克隆仓库并执行 npm install；把当前环境的 MCP 配置为在该仓库目录运行 `npx tsx src/cli.ts mcp`；启动本机 peer。若我提供了共享 token，把它写入 `~/.multi-platform-connect/config.json` 或环境变量 `MPC_TOKEN`；若没有提供，先用本机生成的 token，并把它发给我，方便其他设备加入。完成后告诉我安装目录、token、本机局域网地址和端口 17890，以及你接下来如何用 list_devices、screenshot、run_command 和键鼠工具操作设备。macOS 上请提醒我给终端或 Node 打开屏幕录制和辅助功能权限。
 ```
-
-需要 Node.js 20 或更高版本。
 
 局域网跨平台测试 MCP 工具。每台机器都是平权节点：既能控制其他设备，也能被其他设备控制。每个节点都可以截屏、执行命令、接受键鼠操作。任意一台机器都可以启动 MCP 服务，让 Cursor 等环境里的 Agent 发现节点、选择目标并操作它。
 
@@ -47,7 +47,7 @@ Cursor / Agent                         Cursor / Agent
 
 ### 1. 获取代码并安装依赖
 
-直接使用本文最前面的[一句话安装](#一句话安装)命令。
+把本文最前面的[一句话安装](#一句话安装发给-agent)发给 Cursor 或其他 Agent。
 
 ### 2. 同步共享 token
 
