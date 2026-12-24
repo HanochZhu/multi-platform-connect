@@ -1,0 +1,30 @@
+{
+  "name": "multi-platform-connect",
+  "version": "0.1.0",
+  "description": "LAN MCP toolkit for agent-driven cross-platform testing",
+  "type": "module",
+  "bin": {
+    "mpc": "./src/cli.ts"
+  },
+  "scripts": {
+    "mcp": "tsx src/cli.ts mcp",
+    "agent": "tsx src/cli.ts agent",
+    "devices": "tsx src/cli.ts devices",
+    "token": "tsx src/cli.ts token",
+    "test": "tsx --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.6.0",
+    "bonjour-service": "^1.4.4",
+    "tsx": "^4.23.16",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2"
+  }
+}

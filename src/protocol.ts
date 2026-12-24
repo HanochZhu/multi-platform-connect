@@ -1,0 +1,103 @@
+export const SERVICE_TYPE = "mpc-test";
+export const BEACON_MAGIC = "mpc-test-v1";
+export const DEFAULT_AGENT_PORT = 17890;
+export const DEFAULT_BEACON_PORT = 17891;
+export const AGENT_VERSION = "0.1.0";
+export const MAX_COMMAND_OUTPUT_BYTES = 512 * 1024;
+export const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
+export const MAX_COMMAND_TIMEOUT_MS = 10 * 60_000;
+export const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024;
+
+export type DevicePlatform = NodeJS.Platform;
+
+export interface LanAddress {
+  iface: string;
+  address: string;
+  family: "IPv4" | "IPv6";
+}
+
+export interface DeviceCapabilities {
+  screenshot: boolean;
+  exec: boolean;
+  shell: boolean;
+}
+
+export interface DeviceInfo {
+  id: string;
+  name: string;
+  hostname: string;
+  platform: DevicePlatform;
+  osRelease: string;
+  arch: string;
+  cpus: number;
+  totalMem: number;
+  freeMem: number;
+  uptimeSec: number;
+  username: string;
+  homeDir: string;
+  lanAddresses: LanAddress[];
+  capabilities: DeviceCapabilities;
+  agentVersion: string;
+  port: number;
+}
+
+export interface DeviceRecord extends DeviceInfo {
+  host: string;
+  online: boolean;
+  authorized: boolean;
+  lastSeenAt: string;
+  source: "local" | "mdns" | "beacon" | "peer" | "probe";
+  error?: string;
+}
+
+export interface ScreenshotResult {
+  mimeType: "image/png" | "image/jpeg";
+  data: string;
+  width?: number;
+  height?: number;
+  bytes: number;
+}
+
+export interface ExecRequest {
+  command: string;
+  args?: string[];
+  cwd?: string;
+  timeoutMs?: number;
+  env?: Record<string, string>;
+  shell?: boolean;
+}
+
+export interface ExecResult {
+  command: string;
+  args: string[];
+  cwd: string;
+  shell: boolean;
+  timeoutMs: number;
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  timedOut: boolean;
+  truncated: boolean;
+}
+
+export interface BeaconPayload {
+  magic: typeof BEACON_MAGIC;
+  id: string;
+  name: string;
+  port: number;
+  platform: DevicePlatform;
+  arch: string;
+  hostname: string;
+}
+
+export interface AgentOptions {
+  host?: string;
+  port?: number;
+  token: string;
+  deviceId: string;
+  deviceName: string;
+  advertise?: boolean;
+  beaconPort?: number;
+}
