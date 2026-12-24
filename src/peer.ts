@@ -25,7 +25,11 @@ export interface PeerRuntime {
   close: () => Promise<void>;
 }
 
-async function startLocalAgent(
+function isAddressInUse(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException).code === "EADDRINUSE";
+}
+
+async function launchLocalAgent(
   config: AppConfig,
   options: StartPeerOptions,
 ): Promise<RunningAgent | undefined> {
@@ -35,19 +39,18 @@ async function startLocalAgent(
   try {
     return await startAgent({
       host: options.host,
-      port: options.port ?? config.agentPort,
+      port: config.agentPort,
       token: config.token,
       deviceId: config.deviceId,
       deviceName: config.deviceName,
       advertise: options.advertise,
     });
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "EADDRINUSE") {
+    if (!isAddressInUse(error)) {
       throw error;
     }
     console.error(
-      `local peer port ${options.port ?? config.agentPort} is already in use; reusing the existing peer`,
+      `local peer port ${config.agentPort} is already in use; reusing the existing peer`,
     );
     return undefined;
   }
@@ -64,7 +67,7 @@ export async function startPeer(options: StartPeerOptions = {}): Promise<PeerRun
     peers: options.peers ?? loaded.peers,
   };
 
-  const localAgent = await startLocalAgent(config, options);
+  const localAgent = await launchLocalAgent(config, options);
   const localPort = localAgent?.port ?? config.agentPort;
   const discovery = new DeviceDiscovery({
     peers: config.peers,
@@ -75,15 +78,17 @@ export async function startPeer(options: StartPeerOptions = {}): Promise<PeerRun
   await delay(options.waitMs ?? 1_200);
   await registry.refresh();
 
+  async function close(): Promise<void> {
+    discovery.stop();
+    await localAgent?.close();
+  }
+
   return {
     config,
     registry,
     discovery,
     localAgent,
     localPort,
-    close: async () => {
-      discovery.stop();
-      await localAgent?.close();
-    },
+    close,
   };
 }

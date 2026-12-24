@@ -1,6 +1,14 @@
 import { AgentClient } from "./client.js";
 import type { DeviceDiscovery, DiscoveredEndpoint } from "./discovery.js";
-import type { DeviceRecord } from "./protocol.js";
+import type { DeviceCapabilities, DeviceRecord } from "./protocol.js";
+
+const UNAVAILABLE_CAPABILITIES: DeviceCapabilities = {
+  screenshot: false,
+  exec: false,
+  shell: false,
+  computerUse: false,
+  control: false,
+};
 
 function fallbackRecord(
   endpoint: DiscoveredEndpoint,
@@ -23,13 +31,7 @@ function fallbackRecord(
     username: "",
     homeDir: "",
     lanAddresses: [],
-    capabilities: {
-      screenshot: false,
-      exec: false,
-      shell: false,
-      computerUse: false,
-      control: false,
-    },
+    capabilities: { ...UNAVAILABLE_CAPABILITIES },
     agentVersion: "",
     port: endpoint.port,
     host: endpoint.host,

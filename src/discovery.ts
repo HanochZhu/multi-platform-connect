@@ -82,11 +82,7 @@ export class DeviceDiscovery {
 
     for (const peer of this.options.peers ?? []) {
       const parsed = parsePeer(peer);
-      this.upsert({
-        host: parsed.host,
-        port: parsed.port,
-        source: "peer",
-      });
+      this.addPeer(parsed.host, parsed.port);
     }
   }
 

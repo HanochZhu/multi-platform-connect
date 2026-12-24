@@ -29,6 +29,10 @@ Environment:
 `);
 }
 
+function writeJson(value: unknown): void {
+  process.stdout.write(`${JSON.stringify(value, null, 2)}\n`);
+}
+
 function onShutdown(close: () => Promise<void>): void {
   async function shutdown(): Promise<void> {
     await close();
@@ -85,7 +89,7 @@ async function runAgent(argv: string[]): Promise<void> {
 
 async function runDevices(): Promise<void> {
   await withControlSession(async (runtime) => {
-    process.stdout.write(`${JSON.stringify(runtime.registry.list(), null, 2)}\n`);
+    writeJson(runtime.registry.list());
   });
 }
 
@@ -103,22 +107,16 @@ async function runScreenshot(argv: string[]): Promise<void> {
     const extension = shot.mimeType === "image/jpeg" ? "jpg" : "png";
     const outPath = path.resolve(values.out ?? `mpc-screenshot.${extension}`);
     await writeFile(outPath, Buffer.from(shot.data, "base64"));
-    process.stdout.write(
-      `${JSON.stringify(
-        {
-          deviceId: device.id,
-          name: device.name,
-          platform: device.platform,
-          mimeType: shot.mimeType,
-          width: shot.width,
-          height: shot.height,
-          bytes: shot.bytes,
-          path: outPath,
-        },
-        null,
-        2,
-      )}\n`,
-    );
+    writeJson({
+      deviceId: device.id,
+      name: device.name,
+      platform: device.platform,
+      mimeType: shot.mimeType,
+      width: shot.width,
+      height: shot.height,
+      bytes: shot.bytes,
+      path: outPath,
+    });
   });
 }
 
@@ -150,20 +148,14 @@ async function runExec(argv: string[]): Promise<void> {
       timeoutMs: values.timeout ? Number(values.timeout) : undefined,
       shell: commandArgs.length === 0,
     });
-    process.stdout.write(
-      `${JSON.stringify(
-        {
-          device: {
-            id: device.id,
-            name: device.name,
-            platform: device.platform,
-          },
-          result,
-        },
-        null,
-        2,
-      )}\n`,
-    );
+    writeJson({
+      device: {
+        id: device.id,
+        name: device.name,
+        platform: device.platform,
+      },
+      result,
+    });
     if (result.exitCode && result.exitCode !== 0) {
       process.exitCode = result.exitCode;
     }
@@ -185,7 +177,7 @@ async function runPeer(argv: string[]): Promise<void> {
     config.peers.push(peer);
     await saveConfig(config);
   }
-  process.stdout.write(`${JSON.stringify(config.peers, null, 2)}\n`);
+  writeJson(config.peers);
 }
 
 async function main(): Promise<void> {
