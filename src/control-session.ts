@@ -160,7 +160,7 @@ export class ControlConversationStore {
   require(sessionId: string): ControlConversation {
     const session = this.conversations.get(sessionId);
     if (!session) {
-      throw new Error(`Unknown control session "${sessionId}". Call create_control first.`);
+      throw new Error(`Unknown control session "${sessionId}". Pass deviceId, or call select_device first.`);
     }
     return session;
   }

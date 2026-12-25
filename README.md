@@ -164,36 +164,22 @@ MCP starts the local peer automatically. If a peer is already running on that ma
 
 | Tool | Purpose |
 | --- | --- |
-| `list_devices` | List LAN peers with OS, architecture, addresses, online status, and capabilities |
+| `list_devices` | List LAN peers with OS, architecture, addresses, online status, capabilities, the selected device, and current control sessions |
 | `get_device` | Show details for one peer |
-| `create_control` | Start a control conversation and return a `sessionId` to the controller |
-| `select_device` | Choose a peer and create a control session, returning its `sessionId` |
-| `get_selected_device` | Show the currently selected peer |
-| `list_controls` | List control sessions created by this controller |
-| `end_control` | End a control session |
-| `screenshot` | Capture the screen of the device bound to `sessionId` and return the image |
+| `select_device` | Choose the default peer and create or reuse a control session |
 | `run_command` | Run a command on `deviceId` or `sessionId` and return the command parameters, stdout, stderr, exit code, and duration |
-| `start_command` | Start a long-running command and return a `jobId` immediately |
-| `get_job` | Query background job status, pid, and exit code |
-| `list_jobs` | List background jobs on the target device |
-| `job_logs` | Read job logs by offset or from the tail while the job is still running |
-| `wait_job` | Wait for a background job to finish or for the wait timeout |
-| `stop_job` | Stop a background job and its child processes |
-| `read_file` | Read a chunk of a remote file, including large logs and JSON artifacts |
-| `list_dir` | List a remote directory such as an E2E artifact folder |
-| `upload_file` | Upload a local file or directory to the target device |
-| `download_file` | Download a remote file or directory, including screenshots and logs |
-| `list_processes` | List processes on the target device, optionally filtered by name or command |
-| `kill_process` | Stop a chosen process by pid after listing and confirming it |
-| `computer_observe` | Capture the remote screen for `sessionId` and return display size plus cursor position |
-| `computer_move` | Move the mouse on the device bound to `sessionId` |
-| `computer_click` | Click on the device bound to `sessionId` |
-| `computer_drag` | Drag on the device bound to `sessionId` |
-| `computer_scroll` | Scroll on the device bound to `sessionId` |
-| `computer_type` | Type text on the device bound to `sessionId` |
-| `computer_key` | Press a key or shortcut on the device bound to `sessionId` |
+| `job` | Manage background commands with `action`: `start`, `status`, `list`, `logs`, `wait`, or `stop` |
+| `file` | Read, list, upload, or download files with `action`: `read`, `list`, `upload`, or `download` |
+| `process` | List or stop processes with `action`: `list` or `kill` |
+| `computer_observe` | Capture the remote screen and return the image, display size, and cursor position |
+| `computer_move` | Move the mouse on the target device |
+| `computer_click` | Click on the target device |
+| `computer_drag` | Drag on the target device |
+| `computer_scroll` | Scroll on the target device |
+| `computer_type` | Type text on the target device |
+| `computer_key` | Press a key or shortcut on the target device |
 
-Each control conversation is identified by a `sessionId`. Call `list_devices`, then pass `deviceId` to later tools. The MCP process creates or reuses one control session per device and keeps it for the life of that MCP process. `create_control` or `select_device` can still return a `sessionId` when a client wants to pass it explicitly. A machine can be controlled by only one live session at a time. The same controller can reclaim that session; another controller is rejected until the session ends or expires.
+Each control conversation is identified by a `sessionId`. Call `list_devices`, then pass `deviceId` to later tools. The MCP process creates or reuses one control session per device and keeps it for the life of that MCP process. `select_device` can still return a `sessionId` when a client wants to pass it explicitly. A machine can be controlled by only one live session at a time. The same controller can reclaim that session; another controller is rejected until the session ends or expires.
 
 For command-line work, `npx mpc shell --device <id>` keeps one local process and one control session open. Later `exec`, `job`, and file commands for that device reuse it. Long jobs should use `job start`, then `job logs --tail 2000` or `--offset` instead of a multi-minute `job wait`.
 

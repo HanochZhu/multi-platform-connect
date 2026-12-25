@@ -61,7 +61,7 @@ describe("control sessions", () => {
     assert.equal(conversations.require("session-a").deviceId, "windows");
     assert.equal(conversations.require("session-b").deviceId, "mac");
     conversations.forget("session-a");
-    assert.throws(() => conversations.require("session-a"), /create_control/);
+    assert.throws(() => conversations.require("session-a"), /select_device/);
     assert.equal(conversations.require("session-b").deviceId, "mac");
     assert.equal(conversations.findByDeviceId("mac")?.sessionId, "session-b");
     assert.equal(conversations.findByDeviceId("windows"), undefined);

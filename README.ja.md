@@ -164,36 +164,22 @@ MCP は起動時にローカルピアを自動で動かします。そのマシ�
 
 | ツール | 用途 |
 | --- | --- |
-| `list_devices` | OS、アーキテクチャ、アドレス、オンライン状態、機能を含む LAN ピア一覧 |
+| `list_devices` | OS、アーキテクチャ、アドレス、オンライン状態、機能、選択中ピア、制御セッションを含む LAN ピア一覧 |
 | `get_device` | 1 台のピア詳細を表示 |
-| `create_control` | 制御対話を開始し、制御側へ `sessionId` を返す |
-| `select_device` | ピアを選び、制御セッションを作成して `sessionId` を返す |
-| `get_selected_device` | 現在選択中のピアを表示 |
-| `list_controls` | この制御側が作成した制御セッションを一覧 |
-| `end_control` | 制御セッションを終了 |
-| `screenshot` | `sessionId` に結び付いたピアの画面を取得して画像を返す |
+| `select_device` | 既定ピアを選び、制御セッションを作成または再利用する |
 | `run_command` | `deviceId` または `sessionId` のピアでコマンドを実行し、コマンド引数、stdout、stderr、終了コード、所要時間を返す |
-| `start_command` | 長時間コマンドを開始し、すぐに `jobId` を返す |
-| `get_job` | バックグラウンドジョブの状態、pid、終了コードを取得 |
-| `list_jobs` | 対象ピアのバックグラウンドジョブを一覧 |
-| `job_logs` | 実行中でもオフセットまたは末尾からジョブログを読む |
-| `wait_job` | ジョブ終了、または待機タイムアウトまで待つ |
-| `stop_job` | バックグラウンドジョブとその子プロセスを停止 |
-| `read_file` | 大きなログや JSON 成果物を分割して読む |
-| `list_dir` | E2E 成果物フォルダなどリモートディレクトリを一覧 |
-| `upload_file` | 制御側のファイルまたはディレクトリを対象ピアへアップロード |
-| `download_file` | スクリーンショットやログを含むリモートのファイルまたはディレクトリを取得 |
-| `list_processes` | 対象ピアのプロセスを一覧し、名前やコマンドで絞り込める |
-| `kill_process` | 一覧で確認した pid のプロセスを停止 |
-| `computer_observe` | `sessionId` のリモート画面を取得し、表示サイズとカーソル位置を返す |
-| `computer_move` | `sessionId` に結び付いたピアのマウスを移動 |
-| `computer_click` | `sessionId` に結び付いたピアでクリック |
-| `computer_drag` | `sessionId` に結び付いたピアでドラッグ |
-| `computer_scroll` | `sessionId` に結び付いたピアでスクロール |
-| `computer_type` | `sessionId` に結び付いたピアで文字を入力 |
-| `computer_key` | `sessionId` に結び付いたピアでキーまたはショートカットを入力 |
+| `job` | バックグラウンドコマンドを管理する。`action` は `start`、`status`、`list`、`logs`、`wait`、`stop` |
+| `file` | ファイルの読取、一覧、アップロード、ダウンロード。`action` は `read`、`list`、`upload`、`download` |
+| `process` | プロセスの一覧または停止。`action` は `list` または `kill` |
+| `computer_observe` | リモート画面を取得し、画像、表示サイズ、カーソル位置を返す |
+| `computer_move` | 対象ピアのマウスを移動 |
+| `computer_click` | 対象ピアでクリック |
+| `computer_drag` | 対象ピアでドラッグ |
+| `computer_scroll` | 対象ピアでスクロール |
+| `computer_type` | 対象ピアで文字を入力 |
+| `computer_key` | 対象ピアでキーまたはショートカットを入力 |
 
-制御対話は `sessionId` で区別します。先に `list_devices` を呼び、以降のツールには `deviceId` を渡せます。MCP プロセスはデバイスごとに制御セッションを作成または再利用し、その MCP プロセスが生きている間保持します。必要な場合は `create_control` または `select_device` で `sessionId` を受け取り、明示的に渡すこともできます。1 台のマシンは同時に 1 つの制御セッションだけが操作できます。同じ制御側はそのセッションを再利用でき、別の制御側はセッション終了または期限切れまで拒否されます。
+制御対話は `sessionId` で区別します。先に `list_devices` を呼び、以降のツールには `deviceId` を渡せます。MCP プロセスはデバイスごとに制御セッションを作成または再利用し、その MCP プロセスが生きている間保持します。必要な場合は `select_device` で `sessionId` を受け取り、明示的に渡すこともできます。1 台のマシンは同時に 1 つの制御セッションだけが操作できます。同じ制御側はそのセッションを再利用でき、別の制御側はセッション終了または期限切れまで拒否されます。
 
 コマンドラインでは `npx mpc shell --device <id>` が 1 つのプロセスと 1 つの制御セッションを維持します。以降の `exec`、`job`、ファイル操作はそのセッションを再利用します。長いジョブは `job start` で開始し、`job logs --tail 2000` または `--offset` で増分を読みます。数分かかる `job wait` で操作を止めないでください。
 

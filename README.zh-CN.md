@@ -164,36 +164,22 @@ MCP 启动时会自动运行本机节点。若本机已经单独启动了节点�
 
 | 工具 | 作用 |
 | --- | --- |
-| `list_devices` | 列出局域网节点，含系统、架构、地址、在线状态和能力 |
+| `list_devices` | 列出局域网节点，含系统、架构、地址、在线状态、能力、当前选中节点和控制会话 |
 | `get_device` | 查看单个节点详情 |
-| `create_control` | 创建一次控制对话，并向控制者返回 `sessionId` |
-| `select_device` | 选定节点并创建控制会话，返回该会话的 `sessionId` |
-| `get_selected_device` | 查看当前选中的节点 |
-| `list_controls` | 列出本控制端已创建的控制会话 |
-| `end_control` | 结束一次控制会话 |
-| `screenshot` | 截取 `sessionId` 绑定节点的屏幕并返回图片 |
+| `select_device` | 选定默认节点，并创建或复用控制会话 |
 | `run_command` | 在 `deviceId` 或 `sessionId` 对应节点执行命令，返回命令参数、stdout、stderr、退出码和耗时 |
-| `start_command` | 启动长时间运行的命令，并立即返回 `jobId` |
-| `get_job` | 查询后台任务状态、pid 和退出码 |
-| `list_jobs` | 列出目标节点上的后台任务 |
-| `job_logs` | 按偏移或从末尾读取任务日志，任务仍在运行时也可以读 |
-| `wait_job` | 等待后台任务结束，或等到本次等待超时 |
-| `stop_job` | 停止后台任务及其子进程 |
-| `read_file` | 分段读取远端文件，适合大日志和 JSON 产物 |
-| `list_dir` | 列出远端目录，例如 E2E 产物目录 |
-| `upload_file` | 把本机文件或目录上传到目标节点 |
-| `download_file` | 下载远端文件或目录，包括截图和日志 |
-| `list_processes` | 列出目标节点进程，可按名称或命令行过滤 |
-| `kill_process` | 先列出并确认 pid 后，结束指定进程 |
-| `computer_observe` | 截取 `sessionId` 对应远端屏幕，并返回显示尺寸和光标位置 |
-| `computer_move` | 移动 `sessionId` 绑定节点的鼠标 |
-| `computer_click` | 在 `sessionId` 绑定节点点击 |
-| `computer_drag` | 在 `sessionId` 绑定节点拖拽 |
-| `computer_scroll` | 在 `sessionId` 绑定节点滚动 |
-| `computer_type` | 在 `sessionId` 绑定节点输入文字 |
-| `computer_key` | 在 `sessionId` 绑定节点按键或快捷键 |
+| `job` | 管理后台任务，`action` 为 `start`、`status`、`list`、`logs`、`wait` 或 `stop` |
+| `file` | 读写和传输文件，`action` 为 `read`、`list`、`upload` 或 `download` |
+| `process` | 列出或结束进程，`action` 为 `list` 或 `kill` |
+| `computer_observe` | 截取远端屏幕，并返回图片、显示尺寸和光标位置 |
+| `computer_move` | 移动目标节点的鼠标 |
+| `computer_click` | 在目标节点点击 |
+| `computer_drag` | 在目标节点拖拽 |
+| `computer_scroll` | 在目标节点滚动 |
+| `computer_type` | 在目标节点输入文字 |
+| `computer_key` | 在目标节点按键或快捷键 |
 
-每一次控制对话都用 `sessionId` 区分。先 `list_devices`，后续工具可以直接传 `deviceId`。MCP 进程会为每台设备创建或复用一条控制会话，并在该 MCP 进程存活期间一直保留。需要时仍可用 `create_control` 或 `select_device` 拿到 `sessionId` 再显式传入。一台机器同一时间只能被一个控制会话控制。同一控制者可以重新拿到当前会话；其他控制者会被拒绝，直到该会话结束或过期。
+每一次控制对话都用 `sessionId` 区分。先 `list_devices`，后续工具可以直接传 `deviceId`。MCP 进程会为每台设备创建或复用一条控制会话，并在该 MCP 进程存活期间一直保留。需要时仍可用 `select_device` 拿到 `sessionId` 再显式传入。一台机器同一时间只能被一个控制会话控制。同一控制者可以重新拿到当前会话；其他控制者会被拒绝，直到该会话结束或过期。
 
 命令行可以用 `npx mpc shell --device <id>` 在本机保持一个进程和一条控制会话。之后对该设备的 `exec`、`job` 和文件命令都会走这条会话。长任务用 `job start` 启动后，用 `job logs --tail 2000` 或 `--offset` 看新增输出，不要用长达数分钟的 `job wait` 堵住当前操作。
 

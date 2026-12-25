@@ -34,9 +34,25 @@ function waitForId(
   });
 }
 
+interface ListedTool {
+  name: string;
+  inputSchema?: {
+    properties?: Record<string, unknown>;
+    required?: string[];
+  };
+}
+
+interface CommandPayload {
+  sessionId?: string;
+  result?: { stdout?: string };
+}
+
+function listedTools(listed: Record<string, unknown>): ListedTool[] {
+  return (listed.result as { tools?: ListedTool[] } | undefined)?.tools ?? [];
+}
+
 function toolNames(listed: Record<string, unknown>): string[] {
-  const tools = (listed.result as { tools?: Array<{ name: string }> } | undefined)?.tools ?? [];
-  return tools.map((tool) => tool.name);
+  return listedTools(listed).map((tool) => tool.name);
 }
 
 function firstText(response: Record<string, unknown>): string | undefined {
@@ -50,6 +66,10 @@ function isToolError(response: Record<string, unknown>): boolean {
 
 function parseToolJson<T>(response: Record<string, unknown>): T {
   return JSON.parse(firstText(response) ?? "{}") as T;
+}
+
+function assertToolOk(response: Record<string, unknown>): void {
+  assert.equal(isToolError(response), false, firstText(response));
 }
 
 function spawnMcp(port: string): {
@@ -139,25 +159,11 @@ describe("mcp stdio", () => {
       assert.deepEqual(toolNames(listed), [
         "list_devices",
         "get_device",
-        "create_control",
         "select_device",
-        "get_selected_device",
-        "list_controls",
-        "end_control",
-        "screenshot",
         "run_command",
-        "start_command",
-        "get_job",
-        "list_jobs",
-        "job_logs",
-        "wait_job",
-        "stop_job",
-        "read_file",
-        "list_dir",
-        "upload_file",
-        "download_file",
-        "list_processes",
-        "kill_process",
+        "job",
+        "file",
+        "process",
         "computer_observe",
         "computer_move",
         "computer_click",
@@ -168,23 +174,21 @@ describe("mcp stdio", () => {
       ]);
 
       const devices = await callTool(child, getStdout, 3, "list_devices", { refresh: true });
-      const text = firstText(devices);
-      assert.ok(text);
-      const payload = JSON.parse(text) as {
+      const payload = parseToolJson<{
         count: number;
         devices: Array<{ id: string; authorized: boolean; source?: string }>;
-      };
+      }>(devices);
       assert.ok(payload.count >= 1);
       const local = payload.devices.find((device) => device.authorized && device.source === "local");
       assert.ok(local);
 
-      const firstControl = await callTool(child, getStdout, 4, "create_control", {
+      const firstControl = await callTool(child, getStdout, 4, "select_device", {
         deviceId: local.id,
       });
       const firstSession = parseToolJson<{ sessionId?: string }>(firstControl);
       assert.ok(firstSession.sessionId);
 
-      const secondControl = await callTool(child, getStdout, 5, "create_control", {
+      const secondControl = await callTool(child, getStdout, 5, "select_device", {
         deviceId: local.id,
       });
       assert.equal(isToolError(secondControl), false);
@@ -197,10 +201,6 @@ describe("mcp stdio", () => {
         args: ["-e", "process.stdout.write('session-a')"],
         shell: false,
       });
-      type CommandPayload = {
-        sessionId?: string;
-        result?: { stdout?: string };
-      };
       const firstResult = parseToolJson<CommandPayload>(firstCommand);
       assert.equal(firstResult.sessionId, firstSession.sessionId);
       assert.equal(firstResult.result?.stdout, "session-a");
@@ -234,14 +234,11 @@ describe("mcp stdio", () => {
       await initializeMcp(child, getStdout);
       const listed = await listTools(child, getStdout);
       const names = toolNames(listed);
-      for (const name of ["create_control", "start_command", "get_job", "job_logs", "run_command"]) {
+      for (const name of ["select_device", "job", "file", "process", "run_command"]) {
         assert.equal(names.includes(name), true, `expected MCP tool ${name}`);
       }
 
-      const runSchema = (
-        (listed.result as { tools?: Array<{ name: string; inputSchema?: { properties?: Record<string, unknown>; required?: string[] } }> })
-          .tools ?? []
-      ).find((tool) => tool.name === "run_command");
+      const runSchema = listedTools(listed).find((tool) => tool.name === "run_command");
       assert.ok(runSchema?.inputSchema?.properties?.deviceId);
       assert.equal(runSchema?.inputSchema?.required?.includes("sessionId") ?? false, false);
 
@@ -253,11 +250,7 @@ describe("mcp stdio", () => {
         args: ["-e", "process.stdout.write('device-only-a')"],
         shell: false,
       });
-      assert.equal(isToolError(firstCommand), false, firstText(firstCommand));
-      type CommandPayload = {
-        sessionId?: string;
-        result?: { stdout?: string };
-      };
+      assertToolOk(firstCommand);
       const firstResult = parseToolJson<CommandPayload>(firstCommand);
       assert.ok(firstResult.sessionId);
       assert.equal(firstResult.result?.stdout, "device-only-a");
@@ -272,13 +265,14 @@ describe("mcp stdio", () => {
       assert.equal(secondResult.sessionId, firstResult.sessionId);
       assert.equal(secondResult.result?.stdout, "device-only-b");
 
-      const started = await callTool(child, getStdout, 6, "start_command", {
+      const started = await callTool(child, getStdout, 6, "job", {
+        action: "start",
         deviceId: local.id,
         command: process.execPath,
         args: ["-e", "process.stdout.write('job-device-only')"],
         shell: false,
       });
-      assert.equal(isToolError(started), false, firstText(started));
+      assertToolOk(started);
       const jobPayload = parseToolJson<{
         sessionId?: string;
         job?: { jobId?: string; status?: string };
@@ -286,18 +280,34 @@ describe("mcp stdio", () => {
       assert.equal(jobPayload.sessionId, firstResult.sessionId);
       assert.ok(jobPayload.job?.jobId);
 
-      const status = await callTool(child, getStdout, 7, "get_job", {
+      const status = await callTool(child, getStdout, 7, "job", {
+        action: "status",
         deviceId: local.id,
         jobId: jobPayload.job?.jobId,
       });
-      assert.equal(isToolError(status), false, firstText(status));
+      assertToolOk(status);
 
-      const logs = await callTool(child, getStdout, 8, "job_logs", {
+      const logs = await callTool(child, getStdout, 8, "job", {
+        action: "logs",
         deviceId: local.id,
         jobId: jobPayload.job?.jobId,
         tail: 2000,
       });
-      assert.equal(isToolError(logs), false, firstText(logs));
+      assertToolOk(logs);
+
+      const listing = await callTool(child, getStdout, 9, "file", {
+        action: "list",
+        deviceId: local.id,
+        path: ".",
+      });
+      assertToolOk(listing);
+
+      const processes = await callTool(child, getStdout, 10, "process", {
+        action: "list",
+        deviceId: local.id,
+        query: "node",
+      });
+      assertToolOk(processes);
     } finally {
       child.kill("SIGTERM");
     }
