@@ -2,43 +2,57 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { CONTROL_SESSION_HEADER } from "./control-session.js";
 import { deviceUrl } from "./net.js";
-import type {
-  CreateControlSessionResult,
-  DesktopInspectRequest,
-  DesktopInspectResult,
-  DeviceInfo,
-  DisplayInfo,
-  EndControlSessionResult,
-  ExecRequest,
-  ExecResult,
-  FileGlobRequest,
-  FileGlobResult,
-  FileGrepRequest,
-  FileGrepResult,
-  FileListResult,
-  FileReadRequest,
-  FileReadResult,
-  FileStatResult,
-  FileWriteRequest,
-  InputRequest,
-  InputResult,
-  JobEventsResult,
-  JobListResult,
-  JobLogsRequest,
-  JobLogsResult,
-  JobRecord,
-  JobStdinRequest,
-  JobStdinResult,
-  KillProcessRequest,
-  KillProcessResult,
-  ListControlSessionsResult,
-  PairPendingResult,
-  PairResult,
-  ProcessListResult,
-  ScreenshotResult,
-  ShellContext,
-  StartJobRequest,
-  WaitJobResult,
+import {
+  DEFAULT_WORKSPACE_ENSURE_TIMEOUT_MS,
+  DEFAULT_WORKSPACE_PREPARE_TIMEOUT_MS,
+  type CreateControlSessionResult,
+  type DesktopInspectRequest,
+  type DesktopInspectResult,
+  type DeviceInfo,
+  type DisplayInfo,
+  type EndControlSessionResult,
+  type ExecRequest,
+  type ExecResult,
+  type FileGlobRequest,
+  type FileGlobResult,
+  type FileGrepRequest,
+  type FileGrepResult,
+  type FileListResult,
+  type FileReadRequest,
+  type FileReadResult,
+  type FileStatResult,
+  type FileWriteRequest,
+  type InputRequest,
+  type InputResult,
+  type JobEventsResult,
+  type JobListResult,
+  type JobLogsRequest,
+  type JobLogsResult,
+  type JobRecord,
+  type JobStdinRequest,
+  type JobStdinResult,
+  type KillProcessRequest,
+  type KillProcessResult,
+  type ListControlSessionsResult,
+  type PairPendingResult,
+  type PairResult,
+  type ProcessListResult,
+  type ScreenshotResult,
+  type ShellContext,
+  type StartJobRequest,
+  type WaitJobResult,
+  type WorkspaceArtifactsRequest,
+  type WorkspaceArtifactsResult,
+  type WorkspaceDiscoverRequest,
+  type WorkspaceDiscoverResult,
+  type WorkspaceEnsureRequest,
+  type WorkspaceEnsureResult,
+  type WorkspaceInspectRequest,
+  type WorkspaceInspectResult,
+  type WorkspaceOccupancyRequest,
+  type WorkspaceOccupancyResult,
+  type WorkspacePrepareRequest,
+  type WorkspacePrepareResult,
 } from "./protocol.js";
 
 export class PairingPendingError extends Error {
@@ -451,6 +465,54 @@ export class AgentClient {
     });
   }
 
+  async discoverWorkspace(
+    request: WorkspaceDiscoverRequest = {},
+    sessionId?: string,
+    timeoutMs = 90_000,
+  ): Promise<WorkspaceDiscoverResult> {
+    return this.workspaceJson<WorkspaceDiscoverResult>("discover", request, sessionId, timeoutMs);
+  }
+
+  async inspectWorkspace(
+    request: WorkspaceInspectRequest,
+    sessionId?: string,
+    timeoutMs = 30_000,
+  ): Promise<WorkspaceInspectResult> {
+    return this.workspaceJson<WorkspaceInspectResult>("inspect", request, sessionId, timeoutMs);
+  }
+
+  async ensureWorkspace(
+    request: WorkspaceEnsureRequest,
+    sessionId?: string,
+    timeoutMs = DEFAULT_WORKSPACE_ENSURE_TIMEOUT_MS,
+  ): Promise<WorkspaceEnsureResult> {
+    return this.workspaceJson<WorkspaceEnsureResult>("ensure", request, sessionId, timeoutMs);
+  }
+
+  async artifactsWorkspace(
+    request: WorkspaceArtifactsRequest,
+    sessionId?: string,
+    timeoutMs = 60_000,
+  ): Promise<WorkspaceArtifactsResult> {
+    return this.workspaceJson<WorkspaceArtifactsResult>("artifacts", request, sessionId, timeoutMs);
+  }
+
+  async occupancyWorkspace(
+    request: WorkspaceOccupancyRequest = {},
+    sessionId?: string,
+    timeoutMs = 20_000,
+  ): Promise<WorkspaceOccupancyResult> {
+    return this.workspaceJson<WorkspaceOccupancyResult>("occupancy", request, sessionId, timeoutMs);
+  }
+
+  async prepareWorkspace(
+    request: WorkspacePrepareRequest,
+    sessionId?: string,
+    timeoutMs = DEFAULT_WORKSPACE_PREPARE_TIMEOUT_MS,
+  ): Promise<WorkspacePrepareResult> {
+    return this.workspaceJson<WorkspacePrepareResult>("prepare", request, sessionId, timeoutMs);
+  }
+
   async display(timeoutMs = 5_000, sessionId?: string): Promise<DisplayInfo> {
     return this.json<DisplayInfo>("/v1/display", {
       method: "GET",
@@ -486,6 +548,18 @@ export class AgentClient {
       auth: true,
       sessionId,
       ...options,
+    });
+  }
+
+  private workspaceJson<T>(
+    action: "discover" | "inspect" | "ensure" | "artifacts" | "occupancy" | "prepare",
+    body: unknown,
+    sessionId: string | undefined,
+    timeoutMs: number,
+  ): Promise<T> {
+    return this.sessionJson<T>(`/v1/workspace/${action}`, sessionId, timeoutMs, {
+      method: "POST",
+      body,
     });
   }
 

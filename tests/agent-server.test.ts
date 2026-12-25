@@ -31,6 +31,7 @@ describe("agent server", () => {
       assert.equal(info.capabilities.jobs, true);
       assert.equal(info.capabilities.files, true);
       assert.equal(info.capabilities.processes, true);
+      assert.equal(info.capabilities.workspace, true);
 
       await assert.rejects(() => stranger.info(), /unauthorized/);
 

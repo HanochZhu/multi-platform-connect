@@ -13,6 +13,7 @@ const UNAVAILABLE_CAPABILITIES: DeviceCapabilities = {
   jobs: false,
   files: false,
   processes: false,
+  workspace: false,
 };
 
 export interface RegistryAuth {

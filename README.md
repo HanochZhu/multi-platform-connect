@@ -252,6 +252,7 @@ MCP starts the local peer automatically. If a peer is already running on that ma
 | `shell` | Keep a persistent remote shell with `action`: `status`, `cd`, `env`, `exec`, or `stdin` |
 | `file` | Read, write, list, glob, grep, upload, or download files with `action`: `read`, `list`, `write`, `glob`, `grep`, `upload`, or `download` |
 | `process` | List or stop processes with `action`: `list` or `kill` |
+| `workspace` | Find an existing checkout, inspect it, ensure an isolated worktree, match artifacts to a SHA, check occupancy, or prepare a compile path. `action`: `discover`, `inspect`, `ensure`, `artifacts`, `occupancy`, or `prepare` |
 | `computer_observe` | Capture the remote screen and return the image, display size, cursor position, windows, and clickable accessibility refs |
 | `computer_move` | Move the mouse on the target device |
 | `computer_click` | Click on the target device |

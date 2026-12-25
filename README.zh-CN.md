@@ -252,6 +252,7 @@ MCP 启动时会自动运行本机节点。若本机已经单独启动了节点�
 | `shell` | 保持一条持久远端 shell，`action` 为 `status`、`cd`、`env`、`exec` 或 `stdin` |
 | `file` | 读写、检索和传输文件，`action` 为 `read`、`list`、`write`、`glob`、`grep`、`upload` 或 `download` |
 | `process` | 列出或结束进程，`action` 为 `list` 或 `kill` |
+| `workspace` | 查找已有 checkout、检查仓库、准备独立 worktree、按 SHA 核对产物、查看占用，或一次准备可编译路径。`action` 为 `discover`、`inspect`、`ensure`、`artifacts`、`occupancy` 或 `prepare` |
 | `computer_observe` | 截取远端屏幕，并返回图片、显示尺寸、光标位置、窗口列表和可点击的无障碍引用 |
 | `computer_move` | 移动目标节点的鼠标 |
 | `computer_click` | 在目标节点点击 |

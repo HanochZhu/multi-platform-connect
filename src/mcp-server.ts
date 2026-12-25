@@ -866,6 +866,108 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
   );
 
   server.registerTool(
+    "workspace",
+    {
+      title: "Prepare a remote git workspace",
+      description:
+        "Find an existing remote checkout, inspect it, create or reuse an isolated worktree, and match build artifacts to a target SHA. action=discover lists checkouts by repo URL, project name, or path. action=inspect reports git status, HEAD, remotes, submodules, worktrees, caches, and artifacts. action=ensure fetches a SHA or branch and adds a detached worktree without switching or overwriting a dirty main checkout. action=artifacts finds cowork.exe, release directories, and installers, and marks whether each one belongs to the requested SHA. action=occupancy reports compile/test jobs and running Cowork processes. action=prepare runs discover, ensure, inspect, artifacts, and occupancy in one call and returns compilePath. Compile and collect evidence with job, shell, and file after prepare.",
+      inputSchema: z.object({
+        ...sessionBindingSchema,
+        action: z
+          .enum(["discover", "inspect", "ensure", "artifacts", "occupancy", "prepare"])
+          .describe("discover, inspect, ensure, artifacts, occupancy, or prepare"),
+        query: z
+          .string()
+          .optional()
+          .describe("Repo URL, project name, or path. Required for prepare. Optional filter for discover."),
+        path: z.string().optional().describe("Checkout or worktree path. Required for inspect, ensure, and artifacts."),
+        ref: z.string().optional().describe("SHA or branch to fetch. Required for ensure and prepare."),
+        sha: z.string().optional().describe("Target SHA for artifacts. Required when action=artifacts."),
+        roots: z.array(z.string()).optional().describe("Extra search roots for discover or prepare."),
+        worktreePath: z.string().optional().describe("Optional destination for a new worktree."),
+        fetch: z.boolean().optional().describe("Fetch remotes before ensure. Default true."),
+        maxDepth: z.number().int().positive().optional().describe("Discover walk depth, default 4."),
+        limit: z.number().int().positive().optional().describe("Maximum discover results, default 40."),
+      }),
+    },
+    async ({
+      sessionId,
+      deviceId,
+      action,
+      query,
+      path: workspacePath,
+      ref,
+      sha,
+      roots,
+      worktreePath,
+      fetch,
+      maxDepth,
+      limit,
+    }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
+        const client = runtime.registry.clientFor(device);
+        switch (action) {
+          case "discover": {
+            const result = await client.discoverWorkspace(
+              { query, roots, maxDepth, limit },
+              boundSessionId,
+            );
+            return sessionResult(boundSessionId, device, { result });
+          }
+          case "inspect": {
+            const result = await client.inspectWorkspace(
+              { path: requireValue(workspacePath, "path is required when action=inspect") },
+              boundSessionId,
+            );
+            return sessionResult(boundSessionId, device, { result });
+          }
+          case "ensure": {
+            const result = await client.ensureWorkspace(
+              {
+                path: requireValue(workspacePath, "path is required when action=ensure"),
+                ref: requireValue(ref, "ref is required when action=ensure"),
+                worktreePath,
+                fetch,
+              },
+              boundSessionId,
+            );
+            return sessionResult(boundSessionId, device, { result });
+          }
+          case "artifacts": {
+            const result = await client.artifactsWorkspace(
+              {
+                path: requireValue(workspacePath, "path is required when action=artifacts"),
+                sha: requireValue(sha, "sha is required when action=artifacts"),
+              },
+              boundSessionId,
+            );
+            return sessionResult(boundSessionId, device, { result });
+          }
+          case "occupancy": {
+            const result = await client.occupancyWorkspace({ path: workspacePath }, boundSessionId);
+            return sessionResult(boundSessionId, device, { result });
+          }
+          case "prepare": {
+            const result = await client.prepareWorkspace(
+              {
+                query: requireValue(query, "query is required when action=prepare"),
+                ref: requireValue(ref, "ref is required when action=prepare"),
+                roots,
+                worktreePath,
+                fetch,
+              },
+              boundSessionId,
+            );
+            return sessionResult(boundSessionId, device, {
+              result,
+              next: "Compile in result.compilePath with job start, then wait. Use artifacts.matching only when matchesHead is true.",
+            });
+          }
+        }
+      }),
+  );
+
+  server.registerTool(
     "computer_observe",
     {
       title: "Observe remote desktop",

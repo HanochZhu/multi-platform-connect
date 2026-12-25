@@ -131,5 +131,5 @@ Return:
 - Whether MCP is configured
 - Whether `devices` shows authorized peers
 - Any permission or firewall action the user still must do
-- That later tests use `list_devices`, then `run_command`, `job`, `shell`, `file`, `process`, and the `computer_*` tools with `deviceId`. The MCP process creates and reuses the control session. `select_device` remains available when a default device or `sessionId` is needed. Long jobs should use `job start` and `job wait`, which returns status and logs even on timeout.
+- That later tests use `list_devices`, then `workspace` to find an existing checkout and prepare an isolated worktree, then `run_command`, `job`, `shell`, `file`, `process`, and the `computer_*` tools with `deviceId`. The MCP process creates and reuses the control session. `select_device` remains available when a default device or `sessionId` is needed. Long jobs should use `job start` and `job wait`, which returns status and logs even on timeout.
 - The current `accessMode`, and that whitelist mode needs a matching 6-digit code on both machines

@@ -45,6 +45,14 @@ import {
 } from "./pairing.js";
 import { killProcess, listProcesses } from "./processes.js";
 import {
+  artifactsWorkspace,
+  discoverWorkspace,
+  ensureWorkspace,
+  inspectWorkspace,
+  occupancyWorkspace,
+  prepareWorkspace,
+} from "./workspace.js";
+import {
   BEACON_MAGIC,
   DEFAULT_BEACON_PORT,
   DEFAULT_COMMAND_TIMEOUT_MS,
@@ -79,6 +87,12 @@ import {
   type ShellEnvRequest,
   type StartJobRequest,
   type WaitJobRequest,
+  type WorkspaceArtifactsRequest,
+  type WorkspaceDiscoverRequest,
+  type WorkspaceEnsureRequest,
+  type WorkspaceInspectRequest,
+  type WorkspaceOccupancyRequest,
+  type WorkspacePrepareRequest,
 } from "./protocol.js";
 import { captureScreenshot } from "./screenshot.js";
 import { SessionContextStore } from "./session-context.js";
@@ -352,6 +366,37 @@ async function handleProcessRoutes(
   }
 
   return false;
+}
+
+async function handleWorkspaceRoutes(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  sessions: ControlSessionStore,
+  contexts: SessionContextStore,
+  jobs: JobStore,
+): Promise<boolean> {
+  if (req.method !== "POST" || !url.pathname.startsWith("/v1/workspace/")) {
+    return false;
+  }
+  const body = await readJson(req);
+  const cwd = requireSessionCwd(sessions, contexts, req, url, body);
+  const handlers: Record<string, () => Promise<unknown>> = {
+    "/v1/workspace/discover": () => discoverWorkspace(body as WorkspaceDiscoverRequest, cwd),
+    "/v1/workspace/inspect": () => inspectWorkspace(body as WorkspaceInspectRequest, cwd),
+    "/v1/workspace/ensure": () => ensureWorkspace(body as WorkspaceEnsureRequest, cwd),
+    "/v1/workspace/artifacts": () => artifactsWorkspace(body as WorkspaceArtifactsRequest, cwd),
+    "/v1/workspace/occupancy": () =>
+      occupancyWorkspace(body as WorkspaceOccupancyRequest, jobs.list().jobs, cwd),
+    "/v1/workspace/prepare": () =>
+      prepareWorkspace(body as WorkspacePrepareRequest, jobs.list().jobs, cwd),
+  };
+  const handler = handlers[url.pathname];
+  if (!handler) {
+    return false;
+  }
+  sendJson(res, 200, await handler());
+  return true;
 }
 
 function startBeacon(beaconPort: number, payload: BeaconPayload): Socket {
@@ -730,6 +775,9 @@ export async function startAgent(options: StartAgentOptions): Promise<RunningAge
         return;
       }
       if (await handleProcessRoutes(req, res, url, sessions)) {
+        return;
+      }
+      if (await handleWorkspaceRoutes(req, res, url, sessions, contexts, jobs)) {
         return;
       }
 

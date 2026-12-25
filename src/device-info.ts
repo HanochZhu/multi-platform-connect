@@ -34,6 +34,7 @@ export function collectDeviceInfo(options: {
       jobs: true,
       files: true,
       processes: true,
+      workspace: true,
     },
     agentVersion: AGENT_VERSION,
     port: options.port,

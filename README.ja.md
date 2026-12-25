@@ -252,6 +252,7 @@ MCP は起動時にローカルピアを自動で動かします。そのマシ�
 | `shell` | 永続リモートシェルを保持する。`action` は `status`、`cd`、`env`、`exec`、`stdin` |
 | `file` | ファイルの読取、書込、一覧、glob、grep、アップロード、ダウンロード。`action` は `read`、`list`、`write`、`glob`、`grep`、`upload`、`download` |
 | `process` | プロセスの一覧または停止。`action` は `list` または `kill` |
+| `workspace` | 既存 checkout の検索、検査、独立 worktree の準備、SHA に対する成果物照合、占有確認、またはコンパイル用パスの一括準備。`action` は `discover`、`inspect`、`ensure`、`artifacts`、`occupancy`、`prepare` |
 | `computer_observe` | リモート画面を取得し、画像、表示サイズ、カーソル位置、ウィンドウ一覧、クリック可能なアクセシビリティ参照を返す |
 | `computer_move` | 対象ピアのマウスを移動 |
 | `computer_click` | 対象ピアでクリック |

@@ -2,7 +2,7 @@ export const SERVICE_TYPE = "mpc-test";
 export const BEACON_MAGIC = "mpc-test-v1";
 export const DEFAULT_AGENT_PORT = 17890;
 export const DEFAULT_BEACON_PORT = 17891;
-export const AGENT_VERSION = "0.6.0";
+export const AGENT_VERSION = "0.7.0";
 export const MAX_COMMAND_OUTPUT_BYTES = 512 * 1024;
 export const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
 export const MAX_COMMAND_TIMEOUT_MS = 10 * 60_000;
@@ -25,6 +25,15 @@ export const MAX_JOB_WAIT_MS = 120_000;
 export const MAX_MCP_JOB_WAIT_MS = 25_000;
 export const MAX_JSON_BODY_BYTES = 1024 * 1024;
 export const MAX_DESKTOP_CLICKABLES = 80;
+export const DEFAULT_WORKSPACE_DISCOVER_DEPTH = 4;
+export const MAX_WORKSPACE_DISCOVER_DEPTH = 6;
+export const DEFAULT_WORKSPACE_DISCOVER_LIMIT = 40;
+export const MAX_WORKSPACE_DISCOVER_LIMIT = 100;
+export const MAX_WORKSPACE_DISCOVER_DIRS = 2_500;
+export const MAX_WORKSPACE_ARTIFACTS = 80;
+export const MAX_WORKSPACE_ARTIFACT_WALK = 4_000;
+export const DEFAULT_WORKSPACE_ENSURE_TIMEOUT_MS = 5 * 60_000;
+export const DEFAULT_WORKSPACE_PREPARE_TIMEOUT_MS = 6 * 60_000;
 
 export type DevicePlatform = NodeJS.Platform;
 
@@ -44,6 +53,7 @@ export interface DeviceCapabilities {
   jobs: boolean;
   files: boolean;
   processes: boolean;
+  workspace: boolean;
 }
 
 export interface DisplayInfo {
@@ -400,6 +410,184 @@ export interface KillProcessResult {
   tree: boolean;
   force: boolean;
   killed: number[];
+}
+
+export type WorkspaceAction =
+  | "discover"
+  | "inspect"
+  | "ensure"
+  | "artifacts"
+  | "occupancy"
+  | "prepare";
+
+export interface WorkspaceDiscoverRequest {
+  query?: string;
+  roots?: string[];
+  maxDepth?: number;
+  limit?: number;
+}
+
+export interface WorkspaceRemote {
+  name: string;
+  url: string;
+}
+
+export interface WorkspaceWorktree {
+  path: string;
+  head: string | null;
+  branch: string | null;
+  detached: boolean;
+  bare: boolean;
+  locked: boolean;
+  prunable: boolean;
+}
+
+export interface WorkspaceCheckout {
+  path: string;
+  name: string;
+  mainPath: string;
+  isWorktree: boolean;
+  branch: string | null;
+  head: string | null;
+  dirty: boolean;
+  remotes: WorkspaceRemote[];
+  worktrees: WorkspaceWorktree[];
+}
+
+export interface WorkspaceDiscoverResult {
+  query: string | null;
+  roots: string[];
+  truncated: boolean;
+  scannedDirs: number;
+  checkouts: WorkspaceCheckout[];
+}
+
+export interface WorkspaceInspectRequest {
+  path: string;
+}
+
+export interface WorkspaceSubmodule {
+  path: string;
+  sha: string;
+  status: string;
+}
+
+export interface WorkspaceCacheEntry {
+  kind: "node_modules" | "cargo_target" | "npm" | "cargo" | "electron" | "other";
+  path: string;
+  exists: boolean;
+  mtime: string | null;
+  reusable: boolean;
+  reason: string;
+}
+
+export interface WorkspaceArtifact {
+  path: string;
+  name: string;
+  kind: "binary" | "installer" | "release_dir" | "other";
+  size: number;
+  mtime: string;
+  head: string | null;
+  matchesHead: boolean;
+}
+
+export interface WorkspaceInspectResult {
+  path: string;
+  mainPath: string;
+  isWorktree: boolean;
+  branch: string | null;
+  head: string | null;
+  dirty: boolean;
+  status: string[];
+  remotes: WorkspaceRemote[];
+  submodules: WorkspaceSubmodule[];
+  worktrees: WorkspaceWorktree[];
+  caches: WorkspaceCacheEntry[];
+  artifacts: WorkspaceArtifact[];
+}
+
+export interface WorkspaceEnsureRequest {
+  path: string;
+  ref: string;
+  worktreePath?: string;
+  fetch?: boolean;
+}
+
+export interface WorkspaceEnsureResult {
+  path: string;
+  mainPath: string;
+  ref: string;
+  head: string;
+  reused: boolean;
+  created: boolean;
+  fetched: boolean;
+  submodulesInitialized: boolean;
+  dirtyMain: boolean;
+  mainBranch: string | null;
+  mainHead: string | null;
+}
+
+export interface WorkspaceArtifactsRequest {
+  path: string;
+  sha: string;
+}
+
+export interface WorkspaceArtifactsResult {
+  path: string;
+  sha: string;
+  head: string | null;
+  matchesHead: boolean;
+  artifacts: WorkspaceArtifact[];
+  matching: WorkspaceArtifact[];
+  caches: WorkspaceCacheEntry[];
+}
+
+export interface WorkspaceOccupancyRequest {
+  path?: string;
+}
+
+export interface WorkspaceOccupiedJob {
+  jobId: string;
+  sessionId?: string;
+  command: string;
+  cwd: string;
+  status: JobStatus;
+  pid: number | null;
+}
+
+export interface WorkspaceOccupiedProcess {
+  pid: number;
+  name: string;
+  command: string;
+  kind: "compile" | "test" | "cowork" | "other";
+}
+
+export interface WorkspaceOccupancyResult {
+  path: string | null;
+  busy: boolean;
+  compileBusy: boolean;
+  desktopExclusive: boolean;
+  jobs: WorkspaceOccupiedJob[];
+  processes: WorkspaceOccupiedProcess[];
+  cowork: WorkspaceOccupiedProcess[];
+}
+
+export interface WorkspacePrepareRequest {
+  query: string;
+  ref: string;
+  roots?: string[];
+  worktreePath?: string;
+  fetch?: boolean;
+}
+
+export interface WorkspacePrepareResult {
+  compilePath: string;
+  reused: boolean;
+  checkout: WorkspaceCheckout;
+  ensure: WorkspaceEnsureResult;
+  inspect: WorkspaceInspectResult;
+  artifacts: WorkspaceArtifactsResult;
+  occupancy: WorkspaceOccupancyResult;
 }
 
 export interface BeaconPayload {
