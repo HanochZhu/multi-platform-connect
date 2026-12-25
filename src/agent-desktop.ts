@@ -313,8 +313,28 @@ export async function performAgentDesktopInput(
       return;
     }
     case "type":
+      if (request.ref) {
+        await runAgentDesktop(["type", request.ref, request.text ?? ""]);
+        return;
+      }
       throw new Error("agent-desktop type requires a snapshot ref");
     default:
       throw new Error(`Unknown action: ${request.action}`);
   }
+}
+
+function withSession(sessionId: string | undefined, args: string[]): string[] {
+  return sessionId ? ["--session", sessionId, ...args] : args;
+}
+
+export async function clickAgentDesktopRef(ref: string, sessionId?: string): Promise<unknown> {
+  return runAgentDesktop(withSession(sessionId, ["click", ref]));
+}
+
+export async function typeAgentDesktopRef(
+  ref: string,
+  text: string,
+  sessionId?: string,
+): Promise<unknown> {
+  return runAgentDesktop(withSession(sessionId, ["type", ref, text]));
 }

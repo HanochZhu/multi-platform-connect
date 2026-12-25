@@ -56,9 +56,9 @@ describe("agent server", () => {
         session.sessionId,
       );
       const finished = await client.waitJob(job.jobId, 5_000, session.sessionId);
-      assert.equal(finished.exitCode, 0);
+      assert.equal(finished.job.exitCode, 0);
       const logs = await client.jobLogs(job.jobId, { stream: "stdout" }, session.sessionId);
-      assert.equal(logs.text, "job-ok");
+      assert.match(logs.text, /job-ok/);
     } finally {
       await agent.close();
     }

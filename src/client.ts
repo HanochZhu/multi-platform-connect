@@ -4,21 +4,31 @@ import { CONTROL_SESSION_HEADER } from "./control-session.js";
 import { deviceUrl } from "./net.js";
 import type {
   CreateControlSessionResult,
+  DesktopInspectRequest,
+  DesktopInspectResult,
   DeviceInfo,
   DisplayInfo,
   EndControlSessionResult,
   ExecRequest,
   ExecResult,
+  FileGlobRequest,
+  FileGlobResult,
+  FileGrepRequest,
+  FileGrepResult,
   FileListResult,
   FileReadRequest,
   FileReadResult,
   FileStatResult,
+  FileWriteRequest,
   InputRequest,
   InputResult,
+  JobEventsResult,
   JobListResult,
   JobLogsRequest,
   JobLogsResult,
   JobRecord,
+  JobStdinRequest,
+  JobStdinResult,
   KillProcessRequest,
   KillProcessResult,
   ListControlSessionsResult,
@@ -26,7 +36,9 @@ import type {
   PairResult,
   ProcessListResult,
   ScreenshotResult,
+  ShellContext,
   StartJobRequest,
+  WaitJobResult,
 } from "./protocol.js";
 
 export class PairingPendingError extends Error {
@@ -80,9 +92,13 @@ function withQuery(pathname: string, query?: Record<string, string | number | un
   return encoded ? `${pathname}?${encoded}` : pathname;
 }
 
-function jobPath(jobId: string, action?: "logs" | "wait" | "stop"): string {
+function jobPath(jobId: string, action?: "logs" | "wait" | "stop" | "stdin"): string {
   const encoded = `/v1/jobs/${encodeURIComponent(jobId)}`;
   return action ? `${encoded}/${action}` : encoded;
+}
+
+function queryFlag(value: boolean | undefined): "true" | undefined {
+  return value ? "true" : undefined;
 }
 
 function requestBody(options: RequestOptions): BodyInit | undefined {
@@ -232,8 +248,8 @@ export class AgentClient {
     });
   }
 
-  async waitJob(jobId: string, timeoutMs = 30_000, sessionId?: string): Promise<JobRecord> {
-    return this.sessionJson<JobRecord>(jobPath(jobId, "wait"), sessionId, timeoutMs + 5_000, {
+  async waitJob(jobId: string, timeoutMs = 20_000, sessionId?: string): Promise<WaitJobResult> {
+    return this.sessionJson<WaitJobResult>(jobPath(jobId, "wait"), sessionId, timeoutMs + 5_000, {
       method: "POST",
       body: { timeoutMs },
     });
@@ -243,6 +259,45 @@ export class AgentClient {
     return this.sessionJson<JobRecord>(jobPath(jobId, "stop"), sessionId, timeoutMs, {
       method: "POST",
       body: {},
+    });
+  }
+
+  async jobStdin(
+    jobId: string,
+    request: JobStdinRequest,
+    sessionId?: string,
+    timeoutMs = 5_000,
+  ): Promise<JobStdinResult> {
+    return this.sessionJson<JobStdinResult>(jobPath(jobId, "stdin"), sessionId, timeoutMs, {
+      method: "POST",
+      body: request,
+    });
+  }
+
+  async jobEvents(sessionId?: string, timeoutMs = 5_000): Promise<JobEventsResult> {
+    return this.sessionJson<JobEventsResult>("/v1/jobs/events", sessionId, timeoutMs);
+  }
+
+  async shellStatus(sessionId?: string, timeoutMs = 5_000): Promise<ShellContext> {
+    return this.sessionJson<ShellContext>("/v1/shell", sessionId, timeoutMs);
+  }
+
+  async shellCd(targetPath: string, sessionId?: string, timeoutMs = 5_000): Promise<ShellContext> {
+    return this.sessionJson<ShellContext>("/v1/shell/cd", sessionId, timeoutMs, {
+      method: "POST",
+      body: { path: targetPath },
+    });
+  }
+
+  async shellEnv(
+    env?: Record<string, string>,
+    unset?: string[],
+    sessionId?: string,
+    timeoutMs = 5_000,
+  ): Promise<ShellContext> {
+    return this.sessionJson<ShellContext>("/v1/shell/env", sessionId, timeoutMs, {
+      method: "POST",
+      body: { env, unset },
     });
   }
 
@@ -277,6 +332,59 @@ export class AgentClient {
     return this.sessionJson<FileStatResult>("/v1/files/mkdir", sessionId, timeoutMs, {
       method: "POST",
       body: { path: targetPath },
+    });
+  }
+
+  async writeFile(
+    request: FileWriteRequest,
+    sessionId?: string,
+    timeoutMs = 10_000,
+  ): Promise<FileStatResult> {
+    return this.sessionJson<FileStatResult>("/v1/files/write", sessionId, timeoutMs, {
+      method: "POST",
+      body: request,
+    });
+  }
+
+  async globFiles(
+    request: FileGlobRequest,
+    sessionId?: string,
+    timeoutMs = 20_000,
+  ): Promise<FileGlobResult> {
+    return this.sessionJson<FileGlobResult>("/v1/files/glob", sessionId, timeoutMs, {
+      query: {
+        path: request.path,
+        pattern: request.pattern,
+        limit: request.limit,
+      },
+    });
+  }
+
+  async grepFiles(
+    request: FileGrepRequest,
+    sessionId?: string,
+    timeoutMs = 20_000,
+  ): Promise<FileGrepResult> {
+    return this.sessionJson<FileGrepResult>("/v1/files/grep", sessionId, timeoutMs, {
+      query: {
+        path: request.path,
+        pattern: request.pattern,
+        glob: request.glob,
+        regex: queryFlag(request.regex),
+        ignoreCase: queryFlag(request.ignoreCase),
+        limit: request.limit,
+      },
+    });
+  }
+
+  async inspectDesktop(
+    request: DesktopInspectRequest = {},
+    sessionId?: string,
+    timeoutMs = 25_000,
+  ): Promise<DesktopInspectResult> {
+    return this.sessionJson<DesktopInspectResult>("/v1/desktop/inspect", sessionId, timeoutMs, {
+      method: "POST",
+      body: request,
     });
   }
 

@@ -2,10 +2,12 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { McpServer } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
+import type { AgentClient } from "./client.js";
 import { ControlConversationStore } from "./control-session.js";
 import { startPeer, type PeerRuntime } from "./peer.js";
 import {
   AGENT_VERSION,
+  MAX_MCP_JOB_WAIT_MS,
   type DeviceRecord,
   type InputRequest,
   type ScreenshotResult,
@@ -261,6 +263,51 @@ function requireValue<T>(value: T | undefined, message: string): T {
   return value;
 }
 
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function listDeviceOccupancy(runtime: McpRuntime): Promise<unknown[]> {
+  const devices = runtime.registry.list().filter((device) => device.online && device.authorized);
+  return Promise.all(
+    devices.map(async (device) => {
+      try {
+        const listed = await runtime.registry.clientFor(device).listControlSessions();
+        return {
+          deviceId: device.id,
+          inputSessionId: listed.inputSessionId,
+          sessions: listed.sessions,
+          jobs: listed.jobs,
+        };
+      } catch (error) {
+        return {
+          deviceId: device.id,
+          error: errorMessage(error),
+        };
+      }
+    }),
+  );
+}
+
+async function writeBoundStdin(
+  client: AgentClient,
+  sessionId: string,
+  jobId: string | undefined,
+  data: string | undefined,
+  encoding: "utf8" | "base64" | undefined,
+  end: boolean | undefined,
+): Promise<unknown> {
+  return client.jobStdin(
+    requireValue(jobId, "jobId is required when action=stdin"),
+    {
+      data: requireValue(data, "data is required when action=stdin"),
+      encoding,
+      end,
+    },
+    sessionId,
+  );
+}
+
 async function selectDevice(
   runtime: McpRuntime,
   deviceId: string | undefined,
@@ -329,9 +376,11 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
         if (onlineOnly) {
           devices = devices.filter((device) => device.online);
         }
+        const occupancy = await listDeviceOccupancy(runtime);
         return textResult({
           selectedDeviceId: runtime.registry.getSelectedId() ?? null,
           sessions: runtime.conversations.list(),
+          occupancy,
           count: devices.length,
           devices,
         });
@@ -397,7 +446,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Run command on device",
       description:
-        "Run a command on a LAN device and return the invoked command parameters plus stdout, stderr, exit code, and duration. Pass deviceId; sessionId is optional because this MCP process keeps one control session per device.",
+        "Run a command on a LAN device and return the invoked command parameters plus stdout, stderr, exit code, and duration. Uses the session cwd and env unless cwd/env are passed. cd and simple export commands update that persistent shell. Pass deviceId; sessionId is optional because this MCP process keeps one control session per device.",
       inputSchema: z.object({
         ...sessionBindingSchema,
         ...commandFields,
@@ -425,7 +474,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
             cwd: cwd ?? null,
             timeoutMs: timeoutMs ?? 60_000,
             env: env ?? {},
-            shell: shell ?? (args?.length ? false : true),
+            shell: shell ?? !args?.length,
           },
           result,
         });
@@ -437,12 +486,12 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Manage background jobs",
       description:
-        "Start, inspect, follow, wait for, or stop a background command. action=start returns a jobId immediately. Prefer action=status and action=logs for long builds instead of waiting for minutes. Pass deviceId; sessionId is optional.",
+        "Start, inspect, follow, wait for, write stdin to, or stop a background command. action=start returns a jobId immediately. action=wait returns current status and the latest logs even if the job is still running, so one call is enough to decide the next step. action=events drains completion notices. action=status includes pid, alive, CPU, and recent output. Pass deviceId; sessionId is optional.",
       inputSchema: z.object({
         ...sessionBindingSchema,
         action: z
-          .enum(["start", "status", "list", "logs", "wait", "stop"])
-          .describe("start, status, list, logs, wait, or stop"),
+          .enum(["start", "status", "list", "logs", "wait", "stop", "stdin", "events"])
+          .describe("start, status, list, logs, wait, stop, stdin, or events"),
         command: z.string().optional().describe("Required when action=start. Command or shell string to run"),
         args: commandFields.args,
         cwd: commandFields.cwd,
@@ -453,8 +502,12 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
           .int()
           .positive()
           .optional()
-          .describe("For start: optional job timeout. For wait: how long to wait, default 30000, max 120000."),
-        jobId: jobIdSchema.optional().describe("Required for status, logs, wait, and stop"),
+          .describe("For start: optional job timeout. For wait: how long to wait, default 20000, max 25000. A timed-out wait still returns status and latest logs."),
+        jobId: jobIdSchema.optional().describe("Required for status, logs, wait, stop, and stdin"),
+        data: z.string().optional().describe("Required when action=stdin. Text or base64 to write to the job."),
+        encoding: z.enum(["utf8", "base64"]).optional(),
+        end: z.boolean().optional().describe("If true, close stdin after writing."),
+        pty: z.boolean().optional().describe("Start the job on a PTY when the OS supports it. Default true."),
         stream: z.enum(["stdout", "stderr", "combined"]).optional(),
         offset: z.number().int().nonnegative().optional().describe("Byte offset to start reading logs from"),
         limit: z.number().int().positive().optional().describe("Maximum log bytes to return"),
@@ -488,6 +541,10 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
       limit,
       tailBytes,
       tail,
+      data,
+      encoding,
+      end,
+      pty,
     }) =>
       withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
         const client = runtime.registry.clientFor(device);
@@ -501,14 +558,19 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
                 timeoutMs,
                 env,
                 shell,
+                pty,
               },
               boundSessionId,
             );
-            return sessionResult(boundSessionId, device, { job });
+            return sessionResult(boundSessionId, device, {
+              job,
+              next: "Call job wait or job status. wait returns latest logs even if the job is still running.",
+            });
           }
           case "list": {
             const result = await client.listJobs(boundSessionId);
-            return sessionResult(boundSessionId, device, result);
+            const events = await client.jobEvents(boundSessionId);
+            return sessionResult(boundSessionId, device, { ...result, completed: events.events });
           }
           case "status": {
             const job = await client.getJob(
@@ -526,12 +588,12 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
             return sessionResult(boundSessionId, device, { logs });
           }
           case "wait": {
-            const job = await client.waitJob(
+            const waited = await client.waitJob(
               requireValue(jobId, "jobId is required when action=wait"),
-              timeoutMs ?? 30_000,
+              Math.min(timeoutMs ?? 20_000, MAX_MCP_JOB_WAIT_MS),
               boundSessionId,
             );
-            return sessionResult(boundSessionId, device, { job });
+            return sessionResult(boundSessionId, device, waited);
           }
           case "stop": {
             const job = await client.stopJob(
@@ -539,6 +601,110 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
               boundSessionId,
             );
             return sessionResult(boundSessionId, device, { job });
+          }
+          case "stdin": {
+            const result = await writeBoundStdin(
+              client,
+              boundSessionId,
+              jobId,
+              data,
+              encoding,
+              end,
+            );
+            return sessionResult(boundSessionId, device, { result });
+          }
+          case "events": {
+            const events = await client.jobEvents(boundSessionId);
+            return sessionResult(boundSessionId, device, events);
+          }
+        }
+      }),
+  );
+
+  server.registerTool(
+    "shell",
+    {
+      title: "Persistent remote shell",
+      description:
+        "Reuse one remote shell context per control session. action=status returns cwd and env. action=cd changes directory. action=env sets or unsets variables. action=exec runs a command in that context. action=stdin writes to a running job.",
+      inputSchema: z.object({
+        ...sessionBindingSchema,
+        action: z.enum(["status", "cd", "env", "exec", "stdin"]).describe("status, cd, env, exec, or stdin"),
+        path: z.string().optional().describe("Directory for action=cd"),
+        env: commandFields.env,
+        unset: z.array(z.string()).optional().describe("Environment variable names to remove"),
+        command: commandFields.command.optional(),
+        args: commandFields.args,
+        cwd: commandFields.cwd,
+        timeoutMs: z.number().int().positive().optional(),
+        shell: commandFields.shell,
+        jobId: jobIdSchema.optional(),
+        data: z.string().optional(),
+        encoding: z.enum(["utf8", "base64"]).optional(),
+        end: z.boolean().optional(),
+      }),
+    },
+    async ({
+      sessionId,
+      deviceId,
+      action,
+      path: shellPath,
+      env,
+      unset,
+      command,
+      args,
+      cwd,
+      timeoutMs,
+      shell,
+      jobId,
+      data,
+      encoding,
+      end,
+    }) =>
+      withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
+        const client = runtime.registry.clientFor(device);
+        switch (action) {
+          case "status": {
+            const context = await client.shellStatus(boundSessionId);
+            return sessionResult(boundSessionId, device, { shell: context });
+          }
+          case "cd": {
+            const context = await client.shellCd(
+              requireValue(shellPath, "path is required when action=cd"),
+              boundSessionId,
+            );
+            return sessionResult(boundSessionId, device, { shell: context });
+          }
+          case "env": {
+            const context = await client.shellEnv(env, unset, boundSessionId);
+            return sessionResult(boundSessionId, device, { shell: context });
+          }
+          case "exec": {
+            const result = await client.exec(
+              {
+                command: requireValue(command, "command is required when action=exec"),
+                args,
+                cwd,
+                timeoutMs,
+                env,
+                shell,
+              },
+              undefined,
+              boundSessionId,
+            );
+            const context = await client.shellStatus(boundSessionId);
+            return sessionResult(boundSessionId, device, { result, shell: context });
+          }
+          case "stdin": {
+            const result = await writeBoundStdin(
+              client,
+              boundSessionId,
+              jobId,
+              data,
+              encoding,
+              end,
+            );
+            return sessionResult(boundSessionId, device, { result });
           }
         }
       }),
@@ -549,14 +715,21 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Read or transfer remote files",
       description:
-        "Read a remote file chunk, list a directory, upload from this controller, or download onto this controller. action=read and action=list need path. action=upload needs localPath and remotePath. action=download needs remotePath.",
+        "Read, write, list, glob, grep, upload, or download remote files. Relative paths resolve against the session cwd. action=read/list/write need path. action=glob/grep need pattern. action=upload needs localPath and remotePath. action=download needs remotePath.",
       inputSchema: z.object({
         ...sessionBindingSchema,
-        action: z.enum(["read", "list", "upload", "download"]).describe("read, list, upload, or download"),
-        path: z.string().optional().describe("Remote file or directory path. Required for read and list."),
+        action: z
+          .enum(["read", "list", "write", "glob", "grep", "upload", "download"])
+          .describe("read, list, write, glob, grep, upload, or download"),
+        path: z.string().optional().describe("Remote file or directory path. Required for read, list, and write. Optional search root for glob and grep."),
         offset: z.number().int().nonnegative().optional(),
         limit: z.number().int().positive().optional(),
         encoding: z.enum(["utf8", "base64"]).optional(),
+        content: z.string().optional().describe("Required when action=write"),
+        pattern: z.string().optional().describe("Glob or grep pattern"),
+        glob: z.string().optional().describe("Optional filename glob for grep, for example *.log"),
+        regex: z.boolean().optional().describe("Treat grep pattern as a regular expression"),
+        ignoreCase: z.boolean().optional(),
         localPath: z
           .string()
           .optional()
@@ -572,6 +745,11 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
       offset,
       limit,
       encoding,
+      content,
+      pattern,
+      glob,
+      regex,
+      ignoreCase,
       localPath,
       remotePath,
     }) =>
@@ -596,6 +774,42 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
               boundSessionId,
             );
             return sessionResult(boundSessionId, device, { listing });
+          }
+          case "write": {
+            const file = await client.writeFile(
+              {
+                path: requireValue(filePath, "path is required when action=write"),
+                content: requireValue(content, "content is required when action=write"),
+                encoding,
+              },
+              boundSessionId,
+            );
+            return sessionResult(boundSessionId, device, { file });
+          }
+          case "glob": {
+            const result = await client.globFiles(
+              {
+                path: filePath,
+                pattern: requireValue(pattern, "pattern is required when action=glob"),
+                limit,
+              },
+              boundSessionId,
+            );
+            return sessionResult(boundSessionId, device, { result });
+          }
+          case "grep": {
+            const result = await client.grepFiles(
+              {
+                path: filePath,
+                pattern: requireValue(pattern, "pattern is required when action=grep"),
+                glob,
+                regex,
+                ignoreCase,
+                limit,
+              },
+              boundSessionId,
+            );
+            return sessionResult(boundSessionId, device, { result });
           }
           case "upload": {
             const result = await uploadPath(
@@ -656,17 +870,24 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Observe remote desktop",
       description:
-        "Capture the remote screen and return the image, display size, and cursor position. Coordinates for later computer-use actions default to screenshot pixels.",
+        "Capture the remote screen and return the image, display size, cursor position, window list, and clickable accessibility refs. Coordinates for later computer-use actions default to screenshot pixels. Pass a returned ref to computer_click or computer_type.",
       inputSchema: z.object({
         ...sessionBindingSchema,
+        app: z.string().optional().describe("Optional application name to inspect"),
+        windowId: z.string().optional().describe("Optional window id from a previous observe"),
+        includeTree: z.boolean().optional().describe("If true, include the accessibility tree"),
       }),
     },
-    async ({ sessionId, deviceId }) =>
+    async ({ sessionId, deviceId, app, windowId, includeTree }) =>
       withBoundSessionTool(runtime, { sessionId, deviceId }, async (device, boundSessionId) => {
         const client = runtime.registry.clientFor(device);
-        const [display, shot] = await Promise.all([
+        const [display, shot, desktop] = await Promise.all([
           client.display(5_000, boundSessionId),
           client.screenshot(20_000, boundSessionId),
+          client.inspectDesktop({ app, windowId, includeTree }, boundSessionId).catch((error) => ({
+            windows: [],
+            error: errorMessage(error),
+          })),
         ]);
         return imageResult(
           {
@@ -674,6 +895,7 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
             device: summarize(device),
             display,
             screenshot: shotMeta(shot),
+            desktop,
           },
           shot,
         );
@@ -701,21 +923,22 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
     {
       title: "Click remote mouse",
       description:
-        "Click on the target device. Omit x/y to click at the current cursor. Default coordinates are screenshot pixels.",
+        "Click on the target device. Pass ref from computer_observe to click a control, or omit x/y to click at the current cursor. Default coordinates are screenshot pixels.",
       inputSchema: z.object({
         ...sessionBindingSchema,
         x: z.number().optional().describe("Target X"),
         y: z.number().optional().describe("Target Y"),
+        ref: z.string().optional().describe("Accessibility ref from computer_observe, for example @snapshot:e8"),
         button: z.enum(["left", "right", "middle"]).optional(),
         clickCount: z.number().int().positive().optional().describe("1 for click, 2 for double-click"),
         coordinateSpace: coordinateSpaceSchema,
       }),
     },
-    async ({ sessionId, deviceId, x, y, button, clickCount, coordinateSpace }) =>
+    async ({ sessionId, deviceId, x, y, ref, button, clickCount, coordinateSpace }) =>
       computerInput(
         runtime,
         { sessionId, deviceId },
-        { action: "click", x, y, button, clickCount, coordinateSpace },
+        { action: "click", x, y, ref, button, clickCount, coordinateSpace },
       ),
   );
 
@@ -772,10 +995,11 @@ export function createMcpServer(runtime: McpRuntime): McpServer {
       inputSchema: z.object({
         ...sessionBindingSchema,
         text: z.string().describe("Text to type"),
+        ref: z.string().optional().describe("Optional accessibility ref from computer_observe"),
       }),
     },
-    async ({ sessionId, deviceId, text }) =>
-      computerInput(runtime, { sessionId, deviceId }, { action: "type", text }),
+    async ({ sessionId, deviceId, text, ref }) =>
+      computerInput(runtime, { sessionId, deviceId }, { action: "type", text, ref }),
   );
 
   server.registerTool(

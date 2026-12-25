@@ -50,15 +50,23 @@ describe("background jobs", () => {
       assert.equal(await waitForLog(store, job.jobId, "start"), true);
 
       const finished = await store.wait(job.jobId, 5_000);
-      assert.equal(finished.status, "exited");
-      assert.equal(finished.exitCode, 0);
+      assert.equal(finished.completed, true);
+      assert.equal(finished.job.status, "exited");
+      assert.equal(finished.job.exitCode, 0);
+      assert.match(finished.logs.text, /done/);
 
       const stdout = await store.logs(job.jobId, { stream: "stdout" });
       const stderr = await store.logs(job.jobId, { stream: "stderr" });
-      assert.match(stdout.text, /start/);
-      assert.match(stdout.text, /done/);
-      assert.match(stderr.text, /warn/);
-      assert.equal(stdout.eof, true);
+      const combined = await store.logs(job.jobId, { stream: "combined" });
+      assert.match(combined.text, /start/);
+      assert.match(combined.text, /done/);
+      assert.match(`${stdout.text}${stderr.text}${combined.text}`, /warn/);
+      assert.equal(combined.eof, true);
+
+      const status = await store.inspect(job.jobId);
+      assert.equal(status.alive, false);
+      assert.ok(status.pid);
+      assert.match(status.recentOutput, /done/);
     });
   });
 
@@ -70,8 +78,8 @@ describe("background jobs", () => {
         shell: false,
       });
       const finished = await store.wait(job.jobId, 5_000);
-      assert.equal(finished.exitCode, 0);
-      assert.ok(finished.stdoutBytes > 512 * 1024);
+      assert.equal(finished.job.exitCode, 0);
+      assert.ok(finished.job.stdoutBytes > 512 * 1024);
 
       const tail = await store.logs(job.jobId, { stream: "stdout", tailBytes: 64 });
       assert.match(tail.text, /TAIL-MARKER/);
@@ -89,6 +97,50 @@ describe("background jobs", () => {
       const stopped = await store.stop(job.jobId);
       assert.equal(stopped.status, "stopped");
       assert.ok(stopped.endedAt);
+    });
+  });
+
+  it("returns status and latest logs when wait times out", async () => {
+    await withStore(async (store) => {
+      const job = await store.start({
+        command: process.execPath,
+        args: [
+          "-e",
+          "process.stdout.write('still-running\\n'); setInterval(() => {}, 1000)",
+        ],
+        shell: false,
+        pty: false,
+      });
+      assert.equal(await waitForLog(store, job.jobId, "still-running"), true);
+      const waited = await store.wait(job.jobId, 200);
+      assert.equal(waited.timedOut, true);
+      assert.equal(waited.completed, false);
+      assert.equal(waited.job.status, "running");
+      assert.equal(waited.job.alive, true);
+      assert.match(waited.logs.text, /still-running/);
+      const events = store.drainEvents();
+      assert.equal(events.events.length, 0);
+      await store.stop(job.jobId);
+      const completed = store.drainEvents();
+      assert.equal(completed.events[0]?.jobId, job.jobId);
+    });
+  });
+
+  it("writes stdin to a running job", async () => {
+    await withStore(async (store) => {
+      const job = await store.start({
+        command: process.execPath,
+        args: [
+          "-e",
+          "process.stdin.setEncoding('utf8'); process.stdin.on('data', (chunk) => { process.stdout.write('got:' + chunk); process.exit(0); });",
+        ],
+        shell: false,
+        pty: false,
+      });
+      await store.writeStdin(job.jobId, { data: "ping\n" });
+      const finished = await store.wait(job.jobId, 5_000);
+      assert.equal(finished.job.exitCode, 0);
+      assert.match(finished.logs.text, /got:ping/);
     });
   });
 });

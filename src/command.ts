@@ -14,6 +14,15 @@ function clampTimeout(timeoutMs: number | undefined): number {
   return Math.min(Math.max(1_000, timeoutMs), MAX_COMMAND_TIMEOUT_MS);
 }
 
+function unbufferedEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    PYTHONUNBUFFERED: "1",
+    PYTHONIOENCODING: "utf-8",
+    ...extra,
+  };
+}
+
 function appendLimited(current: string, chunk: Buffer, truncated: { value: boolean }): string {
   if (truncated.value) {
     return current;
@@ -42,7 +51,7 @@ export async function runCommand(request: ExecRequest): Promise<ExecResult> {
   return await new Promise<ExecResult>((resolve, reject) => {
     const child = spawn(command, shell ? [] : args, {
       cwd,
-      env: { ...process.env, ...request.env },
+      env: unbufferedEnv(request.env),
       shell,
       windowsHide: true,
     });

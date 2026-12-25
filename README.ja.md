@@ -247,11 +247,12 @@ MCP は起動時にローカルピアを自動で動かします。そのマシ�
 | `list_devices` | OS、アーキテクチャ、アドレス、オンライン状態、機能、選択中ピア、制御セッションを含む LAN ピア一覧 |
 | `get_device` | 1 台のピア詳細を表示 |
 | `select_device` | 既定ピアを選び、制御セッションを作成または再利用する |
-| `run_command` | `deviceId` または `sessionId` のピアでコマンドを実行し、コマンド引数、stdout、stderr、終了コード、所要時間を返す |
-| `job` | バックグラウンドコマンドを管理する。`action` は `start`、`status`、`list`、`logs`、`wait`、`stop` |
-| `file` | ファイルの読取、一覧、アップロード、ダウンロード。`action` は `read`、`list`、`upload`、`download` |
+| `run_command` | `deviceId` または `sessionId` のピアでコマンドを実行し、コマンド引数、stdout、stderr、終了コード、所要時間を返す。省略時はそのセッションの cwd と env を使う |
+| `job` | バックグラウンドコマンドを管理する。`action` は `start`、`status`、`list`、`logs`、`wait`、`stop`、`stdin`、`events`。`wait` はジョブ実行中でも現在状態と最新ログを返す |
+| `shell` | 永続リモートシェルを保持する。`action` は `status`、`cd`、`env`、`exec`、`stdin` |
+| `file` | ファイルの読取、書込、一覧、glob、grep、アップロード、ダウンロード。`action` は `read`、`list`、`write`、`glob`、`grep`、`upload`、`download` |
 | `process` | プロセスの一覧または停止。`action` は `list` または `kill` |
-| `computer_observe` | リモート画面を取得し、画像、表示サイズ、カーソル位置を返す |
+| `computer_observe` | リモート画面を取得し、画像、表示サイズ、カーソル位置、ウィンドウ一覧、クリック可能なアクセシビリティ参照を返す |
 | `computer_move` | 対象ピアのマウスを移動 |
 | `computer_click` | 対象ピアでクリック |
 | `computer_drag` | 対象ピアでドラッグ |
@@ -259,9 +260,9 @@ MCP は起動時にローカルピアを自動で動かします。そのマシ�
 | `computer_type` | 対象ピアで文字を入力 |
 | `computer_key` | 対象ピアでキーまたはショートカットを入力 |
 
-制御対話は `sessionId` で区別します。先に `list_devices` を呼び、以降のツールには `deviceId` を渡せます。MCP プロセスはデバイスごとに制御セッションを作成または再利用し、その MCP プロセスが生きている間保持します。必要な場合は `select_device` で `sessionId` を受け取り、明示的に渡すこともできます。1 台のマシンは同時に 1 つの制御セッションだけが操作できます。同じ制御側はそのセッションを再利用でき、別の制御側はセッション終了または期限切れまで拒否されます。
+制御対話は `sessionId` で区別します。先に `list_devices` を呼び、以降のツールには `deviceId` を渡せます。MCP プロセスはデバイスごとに制御セッションを作成または再利用し、その MCP プロセスが生きている間保持します。必要な場合は `select_device` で `sessionId` を受け取り、明示的に渡すこともできます。1 台のマシンで複数の制御セッションを同時に持てます。`list_devices` は誰がどのセッションとジョブを持っているかを示します。ジョブと永続シェルはセッションごとに分離されます。キーボードとマウスは排他のままで、別の対話は保持側が入力を解放するかセッションが期限切れになるまで拒否されます。
 
-コマンドラインでは `npx mpc shell --device <id>` が 1 つのプロセスと 1 つの制御セッションを維持します。以降の `exec`、`job`、ファイル操作はそのセッションを再利用します。長いジョブは `job start` で開始し、`job logs --tail 2000` または `--offset` で増分を読みます。数分かかる `job wait` で操作を止めないでください。
+コマンドラインでは `npx mpc shell --device <id>` が 1 つのプロセスと 1 つの制御セッションを維持します。以降の `exec`、`job`、ファイル操作はそのセッションを再利用します。長いジョブは `job start` で開始し、`job wait` または `job logs --tail 2000` で確認します。`wait` がタイムアウトしても、現在状態と最新ログを返します。
 
 ## よく使うコマンド
 

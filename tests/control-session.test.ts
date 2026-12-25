@@ -17,23 +17,23 @@ function echoExec(marker: string): {
 }
 
 describe("control sessions", () => {
-  it("allows only one live control session on a device", () => {
+  it("allows multiple live control sessions and keeps keyboard exclusive", () => {
     const store = new ControlSessionStore("device-1");
     const first = store.create({ id: "controller-a", name: "chat-a" });
+    const second = store.create({ id: "controller-b", name: "chat-b" });
 
-    assert.equal(store.list().length, 1);
+    assert.equal(store.list().length, 2);
     assert.equal(store.require(first.sessionId).controllerName, "chat-a");
-    assert.throws(
-      () => store.create({ id: "controller-b", name: "chat-b" }),
-      /already controlled/,
-    );
+    assert.notEqual(second.sessionId, first.sessionId);
 
-    const reused = store.create({ id: "controller-a", name: "chat-a" });
-    assert.equal(reused.sessionId, first.sessionId);
+    store.claimInput(first.sessionId);
+    assert.equal(store.inputHolder(), first.sessionId);
+    assert.throws(() => store.claimInput(second.sessionId), /held by chat-a/);
+    store.claimInput(first.sessionId);
 
     assert.equal(store.end(first.sessionId), true);
-    const second = store.create({ id: "controller-b", name: "chat-b" });
-    assert.notEqual(second.sessionId, first.sessionId);
+    store.claimInput(second.sessionId);
+    assert.equal(store.inputHolder(), second.sessionId);
     assert.equal(store.list().length, 1);
   });
 
@@ -92,12 +92,18 @@ describe("control sessions", () => {
       assert.equal(first.deviceId, "device-session");
 
       const reused = await client.createControlSession();
-      assert.equal(reused.sessionId, first.sessionId);
-      await assert.rejects(() => other.createControlSession(), /already controlled/);
+      assert.notEqual(reused.sessionId, first.sessionId);
+      const otherSession = await other.createControlSession();
+      assert.ok(otherSession.sessionId);
 
       const listed = await client.listControlSessions();
-      assert.equal(listed.sessions.length, 1);
-      assert.equal(listed.sessions[0]?.controllerId, "controller-1");
+      assert.equal(listed.sessions.length, 3);
+      assert.equal(
+        listed.sessions.some((session) => session.controllerId === "controller-1"),
+        true,
+      );
+      await client.endControlSession(reused.sessionId);
+      await other.endControlSession(otherSession.sessionId);
 
       const result = await client.exec(echoExec("session-ok"), undefined, first.sessionId);
       assert.equal(result.stdout, "session-ok");

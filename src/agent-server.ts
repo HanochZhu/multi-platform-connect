@@ -13,14 +13,18 @@ import {
   readSessionId,
   unknownSessionError,
 } from "./control-session.js";
+import { inspectDesktop } from "./desktop.js";
 import { collectDeviceInfo } from "./device-info.js";
 import { getDisplayInfo } from "./display.js";
 import {
+  globFiles,
+  grepFiles,
   listDirectory,
   makeDirectory,
   openDownload,
   readFileChunk,
   statPath,
+  writeFileContent,
   writeUploadedFile,
 } from "./files.js";
 import { performInput } from "./input.js";
@@ -43,30 +47,41 @@ import { killProcess, listProcesses } from "./processes.js";
 import {
   BEACON_MAGIC,
   DEFAULT_BEACON_PORT,
+  DEFAULT_COMMAND_TIMEOUT_MS,
   MAX_FILE_TRANSFER_BYTES,
   MAX_JSON_BODY_BYTES,
   SERVICE_TYPE,
   type AccessMode,
   type AgentOptions,
   type BeaconPayload,
+  type ControlSession,
   type CreateControlSessionRequest,
   type CreateControlSessionResult,
+  type DesktopInspectRequest,
   type EndControlSessionResult,
   type ExecRequest,
+  type ExecResult,
+  type FileGlobRequest,
+  type FileGrepRequest,
   type FileMkdirRequest,
   type FileReadRequest,
+  type FileWriteRequest,
   type InputRequest,
   type JobLogsRequest,
+  type JobStdinRequest,
   type KillProcessRequest,
   type ListControlSessionsResult,
   type PairPendingResult,
   type PairRequest,
   type PairResult,
   type PendingPair,
+  type ShellCdRequest,
+  type ShellEnvRequest,
   type StartJobRequest,
   type WaitJobRequest,
 } from "./protocol.js";
 import { captureScreenshot } from "./screenshot.js";
+import { SessionContextStore } from "./session-context.js";
 
 export interface StartAgentOptions extends AgentOptions {
   pairingStore?: PairingStore;
@@ -145,14 +160,14 @@ function readFileEncoding(url: URL): FileReadRequest["encoding"] {
 
 function matchJobPath(
   pathname: string,
-): { jobId: string; action?: "logs" | "stop" | "wait" } | undefined {
-  const match = pathname.match(/^\/v1\/jobs\/([^/]+)(?:\/(logs|stop|wait))?$/);
+): { jobId: string; action?: "logs" | "stop" | "wait" | "stdin" } | undefined {
+  const match = pathname.match(/^\/v1\/jobs\/([^/]+)(?:\/(logs|stop|wait|stdin))?$/);
   if (!match?.[1]) {
     return undefined;
   }
   return {
     jobId: decodeURIComponent(match[1]),
-    action: match[2] as "logs" | "stop" | "wait" | undefined,
+    action: match[2] as "logs" | "stop" | "wait" | "stdin" | undefined,
   };
 }
 
@@ -162,17 +177,24 @@ async function handleJobRoutes(
   url: URL,
   jobs: JobStore,
   sessions: ControlSessionStore,
+  contexts: SessionContextStore,
 ): Promise<boolean> {
   if (req.method === "POST" && url.pathname === "/v1/jobs") {
     const body = (await readJson(req)) as StartJobRequest;
     const sessionId = requireSession(sessions, req, body, url);
-    sendJson(res, 200, await jobs.start(body, sessionId));
+    sendJson(res, 200, await jobs.start(contexts.apply(sessionId, body), sessionId));
     return true;
   }
 
   if (req.method === "GET" && url.pathname === "/v1/jobs") {
-    requireSession(sessions, req, undefined, url);
-    sendJson(res, 200, jobs.list());
+    const sessionId = requireSession(sessions, req, undefined, url);
+    sendJson(res, 200, jobs.list(sessionId));
+    return true;
+  }
+
+  if (req.method === "GET" && url.pathname === "/v1/jobs/events") {
+    const sessionId = requireSession(sessions, req, undefined, url);
+    sendJson(res, 200, jobs.drainEvents(sessionId));
     return true;
   }
 
@@ -181,9 +203,9 @@ async function handleJobRoutes(
     return false;
   }
 
-  requireSession(sessions, req, undefined, url);
+  const sessionId = requireSession(sessions, req, undefined, url);
   if (req.method === "GET" && !jobPath.action) {
-    sendJson(res, 200, jobs.get(jobPath.jobId));
+    sendJson(res, 200, await jobs.inspect(jobPath.jobId, sessionId));
     return true;
   }
   if (req.method === "GET" && jobPath.action === "logs") {
@@ -193,16 +215,21 @@ async function handleJobRoutes(
       limit: queryInt(url, "limit"),
       tailBytes: queryInt(url, "tailBytes"),
     };
-    sendJson(res, 200, await jobs.logs(jobPath.jobId, logsRequest));
+    sendJson(res, 200, await jobs.logs(jobPath.jobId, logsRequest, sessionId));
     return true;
   }
   if (req.method === "POST" && jobPath.action === "wait") {
     const body = (await readJson(req)) as WaitJobRequest;
-    sendJson(res, 200, await jobs.wait(jobPath.jobId, body.timeoutMs));
+    sendJson(res, 200, await jobs.wait(jobPath.jobId, body.timeoutMs, sessionId));
     return true;
   }
   if (req.method === "POST" && jobPath.action === "stop") {
-    sendJson(res, 200, await jobs.stop(jobPath.jobId));
+    sendJson(res, 200, await jobs.stop(jobPath.jobId, sessionId));
+    return true;
+  }
+  if (req.method === "POST" && jobPath.action === "stdin") {
+    const body = (await readJson(req)) as JobStdinRequest;
+    sendJson(res, 200, await jobs.writeStdin(jobPath.jobId, body, sessionId));
     return true;
   }
   return false;
@@ -213,51 +240,85 @@ async function handleFileRoutes(
   res: ServerResponse,
   url: URL,
   sessions: ControlSessionStore,
+  contexts: SessionContextStore,
 ): Promise<boolean> {
   if (req.method === "GET" && url.pathname === "/v1/files/stat") {
-    requireSession(sessions, req, undefined, url);
-    sendJson(res, 200, await statPath(requireQuery(url, "path")));
+    const cwd = requireSessionCwd(sessions, contexts, req, url);
+    sendJson(res, 200, await statPath(requireQuery(url, "path"), cwd));
     return true;
   }
 
   if (req.method === "GET" && url.pathname === "/v1/files/list") {
-    requireSession(sessions, req, undefined, url);
-    sendJson(res, 200, await listDirectory(requireQuery(url, "path")));
+    const cwd = requireSessionCwd(sessions, contexts, req, url);
+    sendJson(res, 200, await listDirectory(requireQuery(url, "path"), cwd));
     return true;
   }
 
   if (req.method === "GET" && url.pathname === "/v1/files/read") {
-    requireSession(sessions, req, undefined, url);
+    const cwd = requireSessionCwd(sessions, contexts, req, url);
     const request: FileReadRequest = {
       path: requireQuery(url, "path"),
       offset: queryInt(url, "offset"),
       limit: queryInt(url, "limit"),
       encoding: readFileEncoding(url),
     };
-    sendJson(res, 200, await readFileChunk(request));
+    sendJson(res, 200, await readFileChunk(request, cwd));
+    return true;
+  }
+
+  if (req.method === "GET" && url.pathname === "/v1/files/glob") {
+    const cwd = requireSessionCwd(sessions, contexts, req, url);
+    const request: FileGlobRequest = {
+      path: queryValue(url, "path"),
+      pattern: requireQuery(url, "pattern"),
+      limit: queryInt(url, "limit"),
+    };
+    sendJson(res, 200, await globFiles(request, cwd));
+    return true;
+  }
+
+  if (req.method === "GET" && url.pathname === "/v1/files/grep") {
+    const cwd = requireSessionCwd(sessions, contexts, req, url);
+    const request: FileGrepRequest = {
+      path: queryValue(url, "path"),
+      pattern: requireQuery(url, "pattern"),
+      glob: queryValue(url, "glob"),
+      regex: queryValue(url, "regex") === "true",
+      ignoreCase: queryValue(url, "ignoreCase") === "true",
+      limit: queryInt(url, "limit"),
+    };
+    sendJson(res, 200, await grepFiles(request, cwd));
     return true;
   }
 
   if (req.method === "POST" && url.pathname === "/v1/files/mkdir") {
     const body = (await readJson(req)) as FileMkdirRequest;
-    requireSession(sessions, req, body, url);
-    sendJson(res, 200, await makeDirectory(body.path));
+    const cwd = requireSessionCwd(sessions, contexts, req, url, body);
+    sendJson(res, 200, await makeDirectory(body.path, cwd));
+    return true;
+  }
+
+  if (req.method === "POST" && url.pathname === "/v1/files/write") {
+    const body = (await readJson(req)) as FileWriteRequest;
+    const cwd = requireSessionCwd(sessions, contexts, req, url, body);
+    sendJson(res, 200, await writeFileContent(body, cwd));
     return true;
   }
 
   if (req.method === "PUT" && url.pathname === "/v1/files/upload") {
-    requireSession(sessions, req, undefined, url);
+    const cwd = requireSessionCwd(sessions, contexts, req, url);
     const uploaded = await writeUploadedFile(
       requireQuery(url, "path"),
       await readBody(req, MAX_FILE_TRANSFER_BYTES),
+      cwd,
     );
     sendJson(res, 200, uploaded);
     return true;
   }
 
   if (req.method === "GET" && url.pathname === "/v1/files/download") {
-    requireSession(sessions, req, undefined, url);
-    const download = await openDownload(requireQuery(url, "path"));
+    const cwd = requireSessionCwd(sessions, contexts, req, url);
+    const download = await openDownload(requireQuery(url, "path"), cwd);
     res.writeHead(200, {
       "content-type": "application/octet-stream",
       "content-length": download.stat.size,
@@ -353,6 +414,59 @@ function requireSession(
   }
   sessions.require(sessionId);
   return sessionId;
+}
+
+function requireSessionCwd(
+  sessions: ControlSessionStore,
+  contexts: SessionContextStore,
+  req: IncomingMessage,
+  url: URL,
+  body?: unknown,
+): string {
+  return contexts.get(requireSession(sessions, req, body, url)).cwd;
+}
+
+function builtinExecResult(request: ExecRequest, cwd: string): ExecResult {
+  return {
+    command: request.command,
+    args: request.args ?? [],
+    cwd,
+    shell: request.shell ?? !(request.args && request.args.length > 0),
+    timeoutMs: request.timeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS,
+    exitCode: 0,
+    signal: null,
+    stdout: "",
+    stderr: "",
+    durationMs: 0,
+    timedOut: false,
+    truncated: false,
+  };
+}
+
+function summarizeSessionJobs(
+  sessions: ControlSession[],
+  jobs: JobStore,
+  inputSessionId: string | null,
+): ListControlSessionsResult {
+  const occupancyJobs = jobs.list().jobs;
+  return {
+    sessions: sessions.map((session) => {
+      const sessionJobs = occupancyJobs.filter((job) => job.sessionId === session.sessionId);
+      return {
+        ...session,
+        jobCount: sessionJobs.length,
+        runningJobs: sessionJobs.filter((job) => job.status === "running").length,
+      };
+    }),
+    inputSessionId,
+    jobs: occupancyJobs.map((job) => ({
+      jobId: job.jobId,
+      sessionId: job.sessionId,
+      command: job.command,
+      status: job.status,
+      pid: job.pid,
+    })),
+  };
 }
 
 function readPairRequest(body: unknown): PairRequest {
@@ -462,8 +576,16 @@ export async function startAgent(options: StartAgentOptions): Promise<RunningAge
   const pendingStore = options.pendingStore ?? memoryPendingStore();
   const onFirstPair = options.onFirstPair ?? ((peer) => promptFirstConnection(peer));
   const sessions = new ControlSessionStore(options.deviceId);
+  const contexts = new SessionContextStore();
   const inputQueue = new SerialQueue();
   const jobs = new JobStore(options.dataDir ? path.join(options.dataDir, "jobs") : undefined);
+
+  async function reapSessions(): Promise<void> {
+    for (const sessionId of sessions.takeExpired()) {
+      contexts.forget(sessionId);
+      await jobs.stopSession(sessionId);
+    }
+  }
 
   const server = createServer(async (req, res) => {
     try {
@@ -500,11 +622,13 @@ export async function startAgent(options: StartAgentOptions): Promise<RunningAge
       }
 
       if (req.method === "POST" && url.pathname === "/v1/control/sessions") {
+        await reapSessions();
         const request = readCreateControlRequest(await readJson(req));
         const created = sessions.create({
           id: request.controllerId,
           name: request.controllerName,
         });
+        contexts.ensure(created.sessionId);
         const result: CreateControlSessionResult = {
           ok: true,
           sessionId: created.sessionId,
@@ -517,8 +641,8 @@ export async function startAgent(options: StartAgentOptions): Promise<RunningAge
       }
 
       if (req.method === "GET" && url.pathname === "/v1/control/sessions") {
-        const result: ListControlSessionsResult = { sessions: sessions.list() };
-        sendJson(res, 200, result);
+        await reapSessions();
+        sendJson(res, 200, summarizeSessionJobs(sessions.list(), jobs, sessions.inputHolder()));
         return;
       }
 
@@ -531,8 +655,30 @@ export async function startAgent(options: StartAgentOptions): Promise<RunningAge
         if (!sessions.end(sessionId)) {
           throw unknownSessionError(sessionId);
         }
+        contexts.forget(sessionId);
+        await jobs.stopSession(sessionId);
         const result: EndControlSessionResult = { ok: true, sessionId };
         sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/v1/shell") {
+        const sessionId = requireSession(sessions, req, undefined, url);
+        sendJson(res, 200, contexts.get(sessionId));
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/shell/cd") {
+        const body = (await readJson(req)) as ShellCdRequest;
+        const sessionId = requireSession(sessions, req, body, url);
+        sendJson(res, 200, await contexts.cd(sessionId, body.path));
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/v1/shell/env") {
+        const body = (await readJson(req)) as ShellEnvRequest;
+        const sessionId = requireSession(sessions, req, body, url);
+        sendJson(res, 200, contexts.setEnv(sessionId, body.env, body.unset));
         return;
       }
 
@@ -543,10 +689,22 @@ export async function startAgent(options: StartAgentOptions): Promise<RunningAge
         return;
       }
 
+      if (req.method === "POST" && url.pathname === "/v1/desktop/inspect") {
+        const body = (await readJson(req)) as DesktopInspectRequest;
+        const sessionId = requireSession(sessions, req, body, url);
+        sendJson(res, 200, await inspectDesktop(body, sessionId));
+        return;
+      }
+
       if (req.method === "POST" && url.pathname === "/v1/exec") {
         const body = (await readJson(req)) as ExecRequest;
-        requireSession(sessions, req, body);
-        const result = await runCommand(body);
+        const sessionId = requireSession(sessions, req, body);
+        const builtin = await contexts.applyBuiltins(sessionId, body);
+        if (builtin) {
+          sendJson(res, 200, builtinExecResult(body, builtin.cwd));
+          return;
+        }
+        const result = await runCommand(contexts.apply(sessionId, body));
         sendJson(res, 200, result);
         return;
       }
@@ -559,15 +717,16 @@ export async function startAgent(options: StartAgentOptions): Promise<RunningAge
 
       if (req.method === "POST" && url.pathname === "/v1/input") {
         const body = (await readJson(req)) as InputRequest;
-        requireSession(sessions, req, body);
-        sendJson(res, 200, await inputQueue.run(() => performInput(body)));
+        const sessionId = requireSession(sessions, req, body);
+        sessions.claimInput(sessionId);
+        sendJson(res, 200, await inputQueue.run(() => performInput(body, sessionId)));
         return;
       }
 
-      if (await handleJobRoutes(req, res, url, jobs, sessions)) {
+      if (await handleJobRoutes(req, res, url, jobs, sessions, contexts)) {
         return;
       }
-      if (await handleFileRoutes(req, res, url, sessions)) {
+      if (await handleFileRoutes(req, res, url, sessions, contexts)) {
         return;
       }
       if (await handleProcessRoutes(req, res, url, sessions)) {

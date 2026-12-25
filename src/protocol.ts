@@ -2,19 +2,29 @@ export const SERVICE_TYPE = "mpc-test";
 export const BEACON_MAGIC = "mpc-test-v1";
 export const DEFAULT_AGENT_PORT = 17890;
 export const DEFAULT_BEACON_PORT = 17891;
-export const AGENT_VERSION = "0.5.0";
+export const AGENT_VERSION = "0.6.0";
 export const MAX_COMMAND_OUTPUT_BYTES = 512 * 1024;
 export const DEFAULT_COMMAND_TIMEOUT_MS = 60_000;
 export const MAX_COMMAND_TIMEOUT_MS = 10 * 60_000;
 export const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024;
 export const DEFAULT_JOB_LOG_READ_BYTES = 64 * 1024;
 export const MAX_JOB_LOG_READ_BYTES = 512 * 1024;
-export const DEFAULT_FILE_READ_BYTES = 64 * 1024;
+export const DEFAULT_JOB_STATUS_TAIL_BYTES = 4_000;
+export const DEFAULT_FILE_READ_BYTES = 256 * 1024;
 export const MAX_FILE_READ_BYTES = 512 * 1024;
+export const MAX_FILE_WRITE_BYTES = 512 * 1024;
 export const MAX_FILE_TRANSFER_BYTES = 256 * 1024 * 1024;
-export const DEFAULT_JOB_WAIT_MS = 30_000;
+export const DEFAULT_FILE_GLOB_LIMIT = 200;
+export const MAX_FILE_GLOB_LIMIT = 1_000;
+export const DEFAULT_FILE_GREP_LIMIT = 100;
+export const MAX_FILE_GREP_LIMIT = 500;
+export const MAX_FILE_GREP_FILE_BYTES = 1024 * 1024;
+export const MAX_FILE_WALK_FILES = 4_000;
+export const DEFAULT_JOB_WAIT_MS = 20_000;
 export const MAX_JOB_WAIT_MS = 120_000;
+export const MAX_MCP_JOB_WAIT_MS = 25_000;
 export const MAX_JSON_BODY_BYTES = 1024 * 1024;
+export const MAX_DESKTOP_CLICKABLES = 80;
 
 export type DevicePlatform = NodeJS.Platform;
 
@@ -29,6 +39,7 @@ export interface DeviceCapabilities {
   exec: boolean;
   shell: boolean;
   computerUse: boolean;
+  desktopInspect: boolean;
   control: boolean;
   jobs: boolean;
   files: boolean;
@@ -67,6 +78,7 @@ export interface InputRequest {
   key?: string;
   modifiers?: string[];
   coordinateSpace?: CoordinateSpace;
+  ref?: string;
 }
 
 export interface InputResult {
@@ -119,6 +131,7 @@ export interface ExecRequest {
   timeoutMs?: number;
   env?: Record<string, string>;
   shell?: boolean;
+  pty?: boolean;
 }
 
 export interface ExecResult {
@@ -149,6 +162,7 @@ export interface JobRecord {
   args: string[];
   cwd: string;
   shell: boolean;
+  pty: boolean;
   timeoutMs: number | null;
   status: JobStatus;
   exitCode: number | null;
@@ -160,7 +174,25 @@ export interface JobRecord {
   stdoutBytes: number;
   stderrBytes: number;
   combinedBytes: number;
+  alive: boolean;
+  cpuPercent: number | null;
+  lastOutputAt: string | null;
+  recentOutput: string;
   error?: string;
+}
+
+export interface JobEvent {
+  jobId: string;
+  sessionId?: string;
+  command: string;
+  status: JobStatus;
+  exitCode: number | null;
+  endedAt: string;
+  recentOutput: string;
+}
+
+export interface JobEventsResult {
+  events: JobEvent[];
 }
 
 export interface JobListResult {
@@ -188,6 +220,25 @@ export interface JobLogsResult {
 
 export interface WaitJobRequest {
   timeoutMs?: number;
+}
+
+export interface WaitJobResult {
+  job: JobRecord;
+  timedOut: boolean;
+  completed: boolean;
+  logs: JobLogsResult;
+}
+
+export interface JobStdinRequest {
+  data: string;
+  encoding?: "utf8" | "base64";
+  end?: boolean;
+}
+
+export interface JobStdinResult {
+  ok: true;
+  jobId: string;
+  bytes: number;
 }
 
 export interface FileStatResult {
@@ -224,6 +275,105 @@ export interface FileReadResult {
 
 export interface FileMkdirRequest {
   path: string;
+}
+
+export interface FileWriteRequest {
+  path: string;
+  content: string;
+  encoding?: "utf8" | "base64";
+}
+
+export interface FileGlobRequest {
+  path?: string;
+  pattern: string;
+  limit?: number;
+}
+
+export interface FileGlobResult {
+  path: string;
+  pattern: string;
+  matches: FileStatResult[];
+  truncated: boolean;
+}
+
+export interface FileGrepRequest {
+  path?: string;
+  pattern: string;
+  glob?: string;
+  regex?: boolean;
+  ignoreCase?: boolean;
+  limit?: number;
+}
+
+export interface FileGrepMatch {
+  path: string;
+  line: number;
+  text: string;
+}
+
+export interface FileGrepResult {
+  path: string;
+  pattern: string;
+  matches: FileGrepMatch[];
+  truncated: boolean;
+  scannedFiles: number;
+}
+
+export interface ShellContext {
+  sessionId: string;
+  cwd: string;
+  env: Record<string, string>;
+  updatedAt: string;
+}
+
+export interface ShellCdRequest {
+  path: string;
+}
+
+export interface ShellEnvRequest {
+  env?: Record<string, string>;
+  unset?: string[];
+}
+
+export interface DesktopWindow {
+  id: string;
+  appName: string;
+  title: string;
+  pid: number | null;
+  focused: boolean;
+  visible: boolean;
+  accessible: boolean;
+  bounds?: { x: number; y: number; width: number; height: number };
+}
+
+export interface DesktopClickable {
+  ref: string;
+  role: string;
+  name: string;
+  actions: string[];
+  bounds?: { x: number; y: number; width: number; height: number };
+}
+
+export interface DesktopSnapshot {
+  app?: string;
+  snapshotId?: string;
+  windowId?: string;
+  refCount: number;
+  complete: boolean;
+  clickable: DesktopClickable[];
+  tree?: unknown;
+}
+
+export interface DesktopInspectRequest {
+  app?: string;
+  windowId?: string;
+  includeTree?: boolean;
+}
+
+export interface DesktopInspectResult {
+  windows: DesktopWindow[];
+  snapshot?: DesktopSnapshot;
+  error?: string;
 }
 
 export interface ProcessInfo {
@@ -300,6 +450,9 @@ export interface ControlSession {
   controllerName?: string;
   createdAt: string;
   lastActiveAt: string;
+  inputHolder?: boolean;
+  jobCount?: number;
+  runningJobs?: number;
 }
 
 export interface CreateControlSessionRequest {
@@ -322,6 +475,14 @@ export interface EndControlSessionResult {
 
 export interface ListControlSessionsResult {
   sessions: ControlSession[];
+  inputSessionId: string | null;
+  jobs: Array<{
+    jobId: string;
+    sessionId?: string;
+    command: string;
+    status: JobStatus;
+    pid: number | null;
+  }>;
 }
 
 export interface AgentOptions {

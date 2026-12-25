@@ -15,11 +15,21 @@ export class ControlSessionError extends Error {
   }
 }
 
+function controllerLabel(session: ControlSession): string {
+  return session.controllerName || session.controllerId || "another controller";
+}
+
 export class ControlSessionBusyError extends ControlSessionError {
   constructor(session: ControlSession) {
-    const holder = session.controllerName || session.controllerId || "another controller";
-    super(`Device is already controlled by ${holder}`, 409);
+    super(`Device is already controlled by ${controllerLabel(session)}`, 409);
     this.name = "ControlSessionBusyError";
+  }
+}
+
+export class InputBusyError extends ControlSessionError {
+  constructor(session: ControlSession) {
+    super(`Keyboard and mouse are held by ${controllerLabel(session)} (${session.sessionId})`, 409);
+    this.name = "InputBusyError";
   }
 }
 
@@ -68,6 +78,8 @@ export function readSessionId(
 
 export class ControlSessionStore {
   private readonly sessions = new Map<string, ControlSession>();
+  private inputSessionId: string | null = null;
+  private expiredIds: string[] = [];
 
   constructor(
     private readonly deviceId: string,
@@ -76,13 +88,7 @@ export class ControlSessionStore {
   ) {}
 
   create(controller: ControlSessionController = {}): ControlSession {
-    const active = this.active();
-    if (active) {
-      if (controller.id && active.controllerId === controller.id) {
-        return this.touch(active.sessionId);
-      }
-      throw new ControlSessionBusyError(active);
-    }
+    this.expire();
     const timestamp = this.timestamp();
     const session: ControlSession = {
       sessionId: randomUUID(),
@@ -94,11 +100,6 @@ export class ControlSessionStore {
     };
     this.sessions.set(session.sessionId, session);
     return session;
-  }
-
-  private active(): ControlSession | undefined {
-    this.expire();
-    return this.sessions.values().next().value;
   }
 
   get(sessionId: string): ControlSession | undefined {
@@ -113,12 +114,45 @@ export class ControlSessionStore {
 
   end(sessionId: string): boolean {
     this.expire();
+    if (this.inputSessionId === sessionId) {
+      this.inputSessionId = null;
+    }
     return this.sessions.delete(sessionId);
   }
 
   list(): ControlSession[] {
     this.expire();
-    return [...this.sessions.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return [...this.sessions.values()]
+      .map((session) => ({
+        ...session,
+        inputHolder: session.sessionId === this.inputSessionId,
+      }))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  takeExpired(): string[] {
+    this.expire();
+    const expired = this.expiredIds;
+    this.expiredIds = [];
+    return expired;
+  }
+
+  inputHolder(): string | null {
+    this.expire();
+    return this.inputSessionId;
+  }
+
+  claimInput(sessionId: string): ControlSession {
+    const session = this.require(sessionId);
+    const holderId = this.inputSessionId;
+    if (holderId && holderId !== sessionId) {
+      const holder = this.sessions.get(holderId);
+      if (holder) {
+        throw new InputBusyError(holder);
+      }
+    }
+    this.inputSessionId = sessionId;
+    return session;
   }
 
   private touch(sessionId: string): ControlSession {
@@ -139,6 +173,10 @@ export class ControlSessionStore {
     for (const [sessionId, session] of this.sessions) {
       if (Date.parse(session.lastActiveAt) < cutoff) {
         this.sessions.delete(sessionId);
+        this.expiredIds.push(sessionId);
+        if (this.inputSessionId === sessionId) {
+          this.inputSessionId = null;
+        }
       }
     }
   }

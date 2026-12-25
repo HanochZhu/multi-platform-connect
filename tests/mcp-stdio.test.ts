@@ -162,6 +162,7 @@ describe("mcp stdio", () => {
         "select_device",
         "run_command",
         "job",
+        "shell",
         "file",
         "process",
         "computer_observe",
@@ -234,7 +235,7 @@ describe("mcp stdio", () => {
       await initializeMcp(child, getStdout);
       const listed = await listTools(child, getStdout);
       const names = toolNames(listed);
-      for (const name of ["select_device", "job", "file", "process", "run_command"]) {
+      for (const name of ["select_device", "job", "shell", "file", "process", "run_command"]) {
         assert.equal(names.includes(name), true, `expected MCP tool ${name}`);
       }
 

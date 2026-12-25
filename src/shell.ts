@@ -37,6 +37,13 @@ export interface ShellRequest {
   pid?: number;
   tree?: boolean;
   force?: boolean;
+  data?: string;
+  end?: boolean;
+  content?: string;
+  pattern?: string;
+  glob?: string;
+  regex?: boolean;
+  ignoreCase?: boolean;
 }
 
 export interface ShellResponse {
@@ -193,11 +200,57 @@ export async function dispatchShellRequest(
     case "job.wait":
       return client.waitJob(
         requireText(request.jobId, "jobId"),
-        request.timeoutMs ?? 30_000,
+        request.timeoutMs ?? 20_000,
         sessionId,
       );
     case "job.stop":
       return client.stopJob(requireText(request.jobId, "jobId"), sessionId);
+    case "job.stdin":
+      return client.jobStdin(
+        requireText(request.jobId, "jobId"),
+        {
+          data: requireText(request.data, "data"),
+          encoding: request.encoding,
+          end: request.end,
+        },
+        sessionId,
+      );
+    case "job.events":
+      return client.jobEvents(sessionId);
+    case "shell.status":
+      return client.shellStatus(sessionId);
+    case "shell.cd":
+      return client.shellCd(requireText(request.path, "path"), sessionId);
+    case "write":
+      return client.writeFile(
+        {
+          path: requireText(request.path, "path"),
+          content: requireText(request.content, "content"),
+          encoding: request.encoding,
+        },
+        sessionId,
+      );
+    case "glob":
+      return client.globFiles(
+        {
+          path: request.path,
+          pattern: requireText(request.pattern, "pattern"),
+          limit: request.limit,
+        },
+        sessionId,
+      );
+    case "grep":
+      return client.grepFiles(
+        {
+          path: request.path,
+          pattern: requireText(request.pattern, "pattern"),
+          glob: request.glob,
+          regex: request.regex,
+          ignoreCase: request.ignoreCase,
+          limit: request.limit,
+        },
+        sessionId,
+      );
     case "cat":
       return client.readFile(
         {

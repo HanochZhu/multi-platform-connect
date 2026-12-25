@@ -8,6 +8,7 @@ const UNAVAILABLE_CAPABILITIES: DeviceCapabilities = {
   exec: false,
   shell: false,
   computerUse: false,
+  desktopInspect: false,
   control: false,
   jobs: false,
   files: false,

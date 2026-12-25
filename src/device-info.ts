@@ -1,4 +1,5 @@
 import os from "node:os";
+import { agentDesktopAvailable } from "./agent-desktop.js";
 import { computerUseSupported } from "./display.js";
 import { listLanAddresses } from "./net.js";
 import { AGENT_VERSION, type DeviceInfo } from "./protocol.js";
@@ -28,6 +29,7 @@ export function collectDeviceInfo(options: {
       exec: true,
       shell: true,
       computerUse: computerUseSupported(),
+      desktopInspect: agentDesktopAvailable(),
       control: true,
       jobs: true,
       files: true,

@@ -1,23 +1,35 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { createWriteStream, type WriteStream } from "node:fs";
+import { createWriteStream, existsSync, type WriteStream } from "node:fs";
 import { mkdir, open, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { finished } from "node:stream/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { dataDir } from "./config.js";
 import { killProcessTree } from "./processes.js";
 import {
   DEFAULT_JOB_LOG_READ_BYTES,
+  DEFAULT_JOB_STATUS_TAIL_BYTES,
   DEFAULT_JOB_WAIT_MS,
   MAX_JOB_LOG_READ_BYTES,
   MAX_JOB_WAIT_MS,
+  type JobEvent,
+  type JobEventsResult,
   type JobListResult,
   type JobLogStream,
   type JobLogsRequest,
   type JobLogsResult,
   type JobRecord,
+  type JobStdinRequest,
+  type JobStdinResult,
   type StartJobRequest,
+  type WaitJobResult,
 } from "./protocol.js";
+
+const execFileAsync = promisify(execFile);
+const RECENT_OUTPUT_CHARS = 4_000;
+const PTY_HELPER = fileURLToPath(new URL("../helpers/pty_run.py", import.meta.url));
 
 interface JobState {
   record: JobRecord;
@@ -29,6 +41,13 @@ interface JobState {
   timer?: NodeJS.Timeout;
   stopRequested: boolean;
   closed: Promise<void>;
+  recent: string;
+}
+
+interface LaunchSpec {
+  command: string;
+  args: string[];
+  shell: boolean;
 }
 
 function isMissingFile(error: unknown): boolean {
@@ -52,6 +71,61 @@ function logFile(dir: string, stream: JobLogStream): string {
 
 function isJobLogStream(value: string): value is JobLogStream {
   return value === "stdout" || value === "stderr" || value === "combined";
+}
+
+function unbufferedEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    PYTHONUNBUFFERED: "1",
+    PYTHONIOENCODING: "utf-8",
+    NSUnbufferedIO: "YES",
+    ...extra,
+  };
+}
+
+function pythonBinary(): string {
+  for (const candidate of ["/usr/bin/python3", "/usr/local/bin/python3"]) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  return "python3";
+}
+
+function ptyLaunch(command: string, args: string[], shell: boolean): LaunchSpec | undefined {
+  if (process.platform === "win32" || !existsSync(PTY_HELPER)) {
+    return undefined;
+  }
+  const childArgs = shell ? ["/bin/sh", "-c", command] : [command, ...args];
+  return {
+    command: pythonBinary(),
+    args: ["-u", PTY_HELPER, ...childArgs],
+    shell: false,
+  };
+}
+
+function decodeBytes(data: string, encoding: "utf8" | "base64" | undefined): Buffer {
+  return Buffer.from(data, encoding === "base64" ? "base64" : "utf8");
+}
+
+function normalizeChunk(chunk: Buffer): Buffer {
+  const text = chunk.toString("utf8").replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  return Buffer.from(text, "utf8");
+}
+
+function appendRecent(current: string, chunk: Buffer): string {
+  const next = current + chunk.toString("utf8");
+  return next.length > RECENT_OUTPUT_CHARS ? next.slice(-RECENT_OUTPUT_CHARS) : next;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms).unref();
+  });
+}
+
+function eventVisible(event: JobEvent, sessionId?: string): boolean {
+  return !sessionId || event.sessionId === sessionId;
 }
 
 async function readLogSlice(
@@ -92,8 +166,36 @@ async function closeLogStreams(state: JobState): Promise<void> {
   ]);
 }
 
+function processAlive(pid: number | null): boolean {
+  if (!pid) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function readCpuPercent(pid: number | null): Promise<number | null> {
+  if (!pid || process.platform === "win32") {
+    return null;
+  }
+  try {
+    const { stdout } = await execFileAsync("ps", ["-p", String(pid), "-o", "pcpu="], {
+      timeout: 1_000,
+    });
+    const value = Number(stdout.trim());
+    return Number.isFinite(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 export class JobStore {
   private readonly jobs = new Map<string, JobState>();
+  private readonly events: JobEvent[] = [];
 
   constructor(private readonly rootDir = path.join(dataDir(), "jobs")) {}
 
@@ -108,6 +210,12 @@ export class JobStore {
     const cwd = request.cwd?.trim() || process.cwd();
     const timeoutMs =
       request.timeoutMs && request.timeoutMs > 0 ? Math.floor(request.timeoutMs) : null;
+    const pty = request.pty === false ? undefined : ptyLaunch(command, args, shell);
+    const launch: LaunchSpec = pty ?? {
+      command,
+      args: shell ? [] : args,
+      shell,
+    };
     const jobId = randomUUID();
     const dir = path.join(this.rootDir, jobId);
     await mkdir(dir, { recursive: true });
@@ -123,6 +231,7 @@ export class JobStore {
       args,
       cwd,
       shell,
+      pty: Boolean(pty),
       timeoutMs,
       status: "running",
       exitCode: null,
@@ -134,14 +243,18 @@ export class JobStore {
       stdoutBytes: 0,
       stderrBytes: 0,
       combinedBytes: 0,
+      alive: true,
+      cpuPercent: null,
+      lastOutputAt: null,
+      recentOutput: "",
     };
 
-    const child = spawn(command, shell ? [] : args, {
+    const child = spawn(launch.command, launch.args, {
       cwd,
-      env: { ...process.env, ...request.env },
-      shell,
+      env: unbufferedEnv(request.env),
+      shell: launch.shell,
       windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: ["pipe", "pipe", "pipe"],
     });
     record.pid = child.pid ?? null;
 
@@ -154,12 +267,14 @@ export class JobStore {
       combinedStream,
       stopRequested: false,
       closed: Promise.resolve(),
+      recent: "",
     };
     this.jobs.set(jobId, state);
     await this.persist(state);
 
     const started = Date.now();
-    const append = (stream: "stdout" | "stderr", chunk: Buffer): void => {
+    const append = (stream: "stdout" | "stderr", raw: Buffer): void => {
+      const chunk = normalizeChunk(raw);
       const target = stream === "stdout" ? stdoutStream : stderrStream;
       target.write(chunk);
       combinedStream.write(chunk);
@@ -169,6 +284,9 @@ export class JobStore {
         record.stderrBytes += chunk.byteLength;
       }
       record.combinedBytes += chunk.byteLength;
+      record.lastOutputAt = new Date().toISOString();
+      state.recent = appendRecent(state.recent, chunk);
+      record.recentOutput = state.recent;
     };
 
     child.stdout?.on("data", (chunk: Buffer) => append("stdout", chunk));
@@ -201,10 +319,21 @@ export class JobStore {
         record.endedAt = new Date().toISOString();
         record.durationMs = Date.now() - started;
         record.status = state.stopRequested || record.timedOut ? "stopped" : "exited";
+        record.alive = false;
+        record.cpuPercent = null;
         if (error) {
           record.error = error;
         }
         state.child = undefined;
+        this.events.push({
+          jobId,
+          sessionId,
+          command,
+          status: record.status,
+          exitCode,
+          endedAt: record.endedAt,
+          recentOutput: state.recent,
+        });
         await this.persist(state);
         resolve();
       };
@@ -217,22 +346,31 @@ export class JobStore {
       });
     });
 
-    return { ...record };
+    return this.snapshot(state);
   }
 
-  get(jobId: string): JobRecord {
-    return { ...this.require(jobId).record };
+  get(jobId: string, sessionId?: string): JobRecord {
+    return this.snapshot(this.require(jobId, sessionId));
   }
 
-  list(): JobListResult {
+  async inspect(jobId: string, sessionId?: string): Promise<JobRecord> {
+    const record = this.snapshot(this.require(jobId, sessionId));
+    if (record.status === "running") {
+      record.cpuPercent = await readCpuPercent(record.pid);
+    }
+    return record;
+  }
+
+  list(sessionId?: string): JobListResult {
     const jobs = [...this.jobs.values()]
-      .map((state) => ({ ...state.record }))
+      .filter((state) => !sessionId || state.record.sessionId === sessionId)
+      .map((state) => this.snapshot(state))
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
     return { jobs };
   }
 
-  async logs(jobId: string, request: JobLogsRequest = {}): Promise<JobLogsResult> {
-    const state = this.require(jobId);
+  async logs(jobId: string, request: JobLogsRequest = {}, sessionId?: string): Promise<JobLogsResult> {
+    const state = this.require(jobId, sessionId);
     const stream = request.stream ?? "combined";
     if (!isJobLogStream(stream)) {
       throw new Error("stream must be stdout, stderr, or combined");
@@ -263,25 +401,59 @@ export class JobStore {
     };
   }
 
-  async wait(jobId: string, timeoutMs?: number): Promise<JobRecord> {
-    const state = this.require(jobId);
-    if (state.record.status !== "running") {
-      return { ...state.record };
+  async wait(jobId: string, timeoutMs?: number, sessionId?: string): Promise<WaitJobResult> {
+    const state = this.require(jobId, sessionId);
+    if (state.record.status === "running") {
+      const waitMs = clampPositive(timeoutMs, DEFAULT_JOB_WAIT_MS, MAX_JOB_WAIT_MS);
+      await Promise.race([state.closed, delay(waitMs)]);
     }
-    const waitMs = clampPositive(timeoutMs, DEFAULT_JOB_WAIT_MS, MAX_JOB_WAIT_MS);
-    await Promise.race([
-      state.closed,
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, waitMs).unref();
-      }),
-    ]);
-    return { ...state.record };
+    const job = await this.inspect(jobId, sessionId);
+    const logs = await this.logs(
+      jobId,
+      { stream: "combined", tailBytes: DEFAULT_JOB_STATUS_TAIL_BYTES },
+      sessionId,
+    );
+    const completed = job.status !== "running";
+    return {
+      job,
+      timedOut: !completed,
+      completed,
+      logs,
+    };
   }
 
-  async stop(jobId: string): Promise<JobRecord> {
-    const state = this.require(jobId);
+  async writeStdin(
+    jobId: string,
+    request: JobStdinRequest,
+    sessionId?: string,
+  ): Promise<JobStdinResult> {
+    const state = this.require(jobId, sessionId);
+    const stdin = state.child?.stdin;
+    if (state.record.status !== "running" || !stdin) {
+      throw new Error(`Job "${jobId}" is not accepting stdin`);
+    }
+    const buffer = decodeBytes(request.data, request.encoding);
+    await new Promise<void>((resolve, reject) => {
+      stdin.write(buffer, (error) => (error ? reject(error) : resolve()));
+    });
+    if (request.end) {
+      stdin.end();
+    }
+    return { ok: true, jobId, bytes: buffer.byteLength };
+  }
+
+  drainEvents(sessionId?: string): JobEventsResult {
+    const events = this.events.filter((event) => eventVisible(event, sessionId));
+    const kept = sessionId ? this.events.filter((event) => !eventVisible(event, sessionId)) : [];
+    this.events.length = 0;
+    this.events.push(...kept);
+    return { events };
+  }
+
+  async stop(jobId: string, sessionId?: string): Promise<JobRecord> {
+    const state = this.require(jobId, sessionId);
     if (state.record.status !== "running") {
-      return { ...state.record };
+      return this.snapshot(state);
     }
     state.stopRequested = true;
     const pid = state.record.pid;
@@ -295,13 +467,15 @@ export class JobStore {
     } else {
       state.child?.kill("SIGTERM");
     }
-    await Promise.race([
-      state.closed,
-      new Promise<void>((resolve) => {
-        setTimeout(resolve, 2_000).unref();
-      }),
-    ]);
-    return { ...state.record };
+    await Promise.race([state.closed, delay(2_000)]);
+    return this.snapshot(state);
+  }
+
+  async stopSession(sessionId: string): Promise<void> {
+    const running = [...this.jobs.values()].filter(
+      (state) => state.record.sessionId === sessionId && state.record.status === "running",
+    );
+    await Promise.all(running.map((state) => this.stop(state.record.jobId, sessionId)));
   }
 
   async close(): Promise<void> {
@@ -309,9 +483,20 @@ export class JobStore {
     await Promise.all(running.map((state) => this.stop(state.record.jobId)));
   }
 
-  private require(jobId: string): JobState {
+  private snapshot(state: JobState): JobRecord {
+    return {
+      ...state.record,
+      recentOutput: state.recent,
+      alive: state.record.status === "running" && processAlive(state.record.pid),
+    };
+  }
+
+  private require(jobId: string, sessionId?: string): JobState {
     const state = this.jobs.get(jobId);
     if (!state) {
+      throw new Error(`Unknown job "${jobId}"`);
+    }
+    if (sessionId && state.record.sessionId && state.record.sessionId !== sessionId) {
       throw new Error(`Unknown job "${jobId}"`);
     }
     return state;

@@ -247,11 +247,12 @@ MCP starts the local peer automatically. If a peer is already running on that ma
 | `list_devices` | List LAN peers with OS, architecture, addresses, online status, capabilities, the selected device, and current control sessions |
 | `get_device` | Show details for one peer |
 | `select_device` | Choose the default peer and create or reuse a control session |
-| `run_command` | Run a command on `deviceId` or `sessionId` and return the command parameters, stdout, stderr, exit code, and duration |
-| `job` | Manage background commands with `action`: `start`, `status`, `list`, `logs`, `wait`, or `stop` |
-| `file` | Read, list, upload, or download files with `action`: `read`, `list`, `upload`, or `download` |
+| `run_command` | Run a command on `deviceId` or `sessionId` and return the command parameters, stdout, stderr, exit code, and duration. Uses the session cwd and env |
+| `job` | Manage background commands with `action`: `start`, `status`, `list`, `logs`, `wait`, `stop`, `stdin`, or `events`. `wait` returns current status and the latest logs even if the job is still running |
+| `shell` | Keep a persistent remote shell with `action`: `status`, `cd`, `env`, `exec`, or `stdin` |
+| `file` | Read, write, list, glob, grep, upload, or download files with `action`: `read`, `list`, `write`, `glob`, `grep`, `upload`, or `download` |
 | `process` | List or stop processes with `action`: `list` or `kill` |
-| `computer_observe` | Capture the remote screen and return the image, display size, and cursor position |
+| `computer_observe` | Capture the remote screen and return the image, display size, cursor position, windows, and clickable accessibility refs |
 | `computer_move` | Move the mouse on the target device |
 | `computer_click` | Click on the target device |
 | `computer_drag` | Drag on the target device |
@@ -259,9 +260,9 @@ MCP starts the local peer automatically. If a peer is already running on that ma
 | `computer_type` | Type text on the target device |
 | `computer_key` | Press a key or shortcut on the target device |
 
-Each control conversation is identified by a `sessionId`. Call `list_devices`, then pass `deviceId` to later tools. The MCP process creates or reuses one control session per device and keeps it for the life of that MCP process. `select_device` can still return a `sessionId` when a client wants to pass it explicitly. A machine can be controlled by only one live session at a time. The same controller can reclaim that session; another controller is rejected until the session ends or expires.
+Each control conversation is identified by a `sessionId`. Call `list_devices`, then pass `deviceId` to later tools. The MCP process creates or reuses one control session per device and keeps it for the life of that MCP process. `select_device` can still return a `sessionId` when a client wants to pass it explicitly. Several conversations can share one machine: `list_devices` shows who holds each session and which jobs they started. Jobs and the persistent shell are isolated by session. Keyboard and mouse stay exclusive; a second conversation is rejected until the holder releases input or the session expires.
 
-For command-line work, `npx mpc shell --device <id>` keeps one local process and one control session open. Later `exec`, `job`, and file commands for that device reuse it. Long jobs should use `job start`, then `job logs --tail 2000` or `--offset` instead of a multi-minute `job wait`.
+For command-line work, `npx mpc shell --device <id>` keeps one local process and one control session open. Later `exec`, `job`, and file commands for that device reuse it. Long jobs should use `job start`, then `job wait` or `job logs --tail 2000`. A timed-out `wait` still returns the current status and latest logs.
 
 ## Common commands
 

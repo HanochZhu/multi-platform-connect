@@ -1,5 +1,10 @@
 import os from "node:os";
-import { agentDesktopAvailable, performAgentDesktopInput } from "./agent-desktop.js";
+import {
+  agentDesktopAvailable,
+  clickAgentDesktopRef,
+  performAgentDesktopInput,
+  typeAgentDesktopRef,
+} from "./agent-desktop.js";
 import {
   getDisplayInfo,
   runDarwinHelper,
@@ -219,7 +224,28 @@ async function performNativeInput(request: InputRequest, display: DisplayInfo): 
   }
 }
 
-async function dispatchInput(request: InputRequest, display: DisplayInfo): Promise<void> {
+async function dispatchInput(
+  request: InputRequest,
+  display: DisplayInfo,
+  sessionId?: string,
+): Promise<void> {
+  if (request.ref) {
+    if (!agentDesktopAvailable()) {
+      throw new Error("agent-desktop is required to act on a snapshot ref");
+    }
+    if (request.action === "click") {
+      await clickAgentDesktopRef(request.ref, sessionId);
+      return;
+    }
+    if (request.action === "type") {
+      if (!request.text) {
+        throw new Error("type requires text");
+      }
+      await typeAgentDesktopRef(request.ref, request.text, sessionId);
+      return;
+    }
+    throw new Error("ref is only supported for click and type");
+  }
   if (request.action === "type" || !agentDesktopAvailable()) {
     await performNativeInput(request, display);
     return;
@@ -231,9 +257,12 @@ async function dispatchInput(request: InputRequest, display: DisplayInfo): Promi
   }
 }
 
-export async function performInput(request: InputRequest): Promise<InputResult> {
+export async function performInput(
+  request: InputRequest,
+  sessionId?: string,
+): Promise<InputResult> {
   const display = await getDisplayInfo();
-  await dispatchInput(request, display);
+  await dispatchInput(request, display, sessionId);
   return {
     ok: true,
     action: request.action,
