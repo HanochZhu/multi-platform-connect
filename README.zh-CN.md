@@ -18,19 +18,99 @@
 
 ## 架构
 
-```
-Cursor / Agent                         Cursor / Agent
-      │ stdio                                │ stdio
-      ▼                                      ▼
- 节点 A（MCP + 局域网节点）  ◄──── LAN ────►  节点 B（MCP + 局域网节点）
-      │                                      │
-      └──────── mDNS + UDP 广播发现 ─────────┘
-```
+![每台机器都是平权节点](docs/images/architecture.png)
 
 - 每台机器运行同一套节点进程，没有单独的控制机。
 - 节点会接受其他设备的控制，也可以发现并操作其他节点。
 - 任意一台机器都可以启动 MCP。启动 MCP 时会同时拉起本机节点。
 - 节点默认监听 TCP `17890`，发现广播使用 UDP `17891`。
+
+## 使用演示
+
+下面用同一局域网里的两台机器演示：`lab-mac`（`192.168.1.20`）和 `lab-linux`（`192.168.1.21`）。配对完成后，任意一台都可以控制另一台。
+
+![两台机器上的使用流程](docs/images/usage-flow.png)
+
+### 1. 在每台机器上启动节点
+
+两台机器都执行：
+
+```bash
+npx mpc agent
+```
+
+启动成功后会打印类似 `http://192.168.1.20:17890` 的局域网地址。保持这个进程运行。
+
+### 2. 检查健康状态并列出设备
+
+在 `lab-mac` 上执行：
+
+```bash
+curl http://127.0.0.1:17890/health
+npx mpc devices
+```
+
+健康检查返回 `{"ok":true}`。设备列表里应能看到本机和 `lab-linux`。第一次连接完成后，`lab-linux` 的 `"authorized"` 为 `true`。
+
+```json
+{
+  "id": "7c2e1a90-4b11-4f0a-9c3d-2f8a1b6e5d44",
+  "name": "lab-linux",
+  "platform": "linux",
+  "host": "192.168.1.21",
+  "port": 17890,
+  "online": true,
+  "authorized": true
+}
+```
+
+默认 `all` 模式下，`lab-linux` 会打印首次连接提示，并记住 `lab-mac`：
+
+```text
+first connection from lab-mac (...); allowing without token verification
+```
+
+![两台节点的首次连接](docs/images/pairing.png)
+
+### 3. 执行命令并截屏
+
+使用 `npx mpc devices` 返回的 `id`：
+
+```bash
+npx mpc exec --device 7c2e1a90-4b11-4f0a-9c3d-2f8a1b6e5d44 -- uname -a
+npx mpc screenshot --device 7c2e1a90-4b11-4f0a-9c3d-2f8a1b6e5d44 --out lab-linux.png
+```
+
+`exec` 返回远端命令、stdout、stderr 和退出码。`screenshot` 写出 PNG，并打印图片尺寸和路径。在 `lab-linux` 上也可以用同样方式操作 `lab-mac`。
+
+### 4. 让 Cursor 操作另一台机器
+
+在 `lab-mac` 上用 Cursor 打开本仓库，并启用 `mpc` MCP 服务。然后对 Agent 说：
+
+```text
+列出局域网设备，在 lab-linux 上执行 uname -a，并截取它的屏幕。
+```
+
+Agent 会先调用 `list_devices`，再用 `lab-linux` 的设备 id 调用 `run_command` 和 `computer_observe`。
+
+![让 Cursor 操作另一台机器](docs/images/agent-control.png)
+
+### 5. 用白名单验证码配对
+
+如果被访问机器使用白名单模式：
+
+```bash
+npx mpc access whitelist
+```
+
+第一次连接时，两台机器会显示同一个 6 位验证码。在被访问端确认：
+
+```bash
+npx mpc pair pending
+npx mpc pair confirm 042681
+```
+
+确认成功之前，`npx mpc devices` 里该节点的 `"authorized"` 为 `false`。
 
 ## 环境要求
 

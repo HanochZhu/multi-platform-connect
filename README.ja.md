@@ -18,19 +18,99 @@ LAN 上でクロスプラットフォーム試験を行うための MCP ツー�
 
 ## 構成
 
-```
-Cursor / Agent                         Cursor / Agent
-      │ stdio                                │ stdio
-      ▼                                      ▼
- ピア A（MCP + LAN ノード）  ◄──── LAN ────►  ピア B（MCP + LAN ノード）
-      │                                      │
-      └──────── mDNS + UDP ブロードキャスト ─┘
-```
+![すべてのマシンが対等なピア](docs/images/architecture.png)
 
 - すべてのマシンが同じピアプロセスを動かします。専用の制御マシンはありません。
 - ピアは外部からの制御を受け付け、ほかのピアを検出して操作することもできます。
 - MCP はどのマシンでも起動できます。MCP を起動すると、ローカルピアも同時に立ち上がります。
 - ピアは既定で TCP `17890` を待ち受けます。検出用ブロードキャストは UDP `17891` を使います。
+
+## 利用デモ
+
+同じ LAN 上の 2 台、`lab-mac`（`192.168.1.20`）と `lab-linux`（`192.168.1.21`）で流れを示します。ペアリング後は、どちらからでも相手を操作できます。
+
+![2 台での利用フロー](docs/images/usage-flow.png)
+
+### 1. 各マシンでピアを起動する
+
+両方のマシンで実行します:
+
+```bash
+npx mpc agent
+```
+
+起動に成功すると `http://192.168.1.20:17890` のような LAN URL が表示されます。このプロセスは起動したままにしてください。
+
+### 2. ヘルスチェックしてデバイスを一覧する
+
+`lab-mac` で実行します:
+
+```bash
+curl http://127.0.0.1:17890/health
+npx mpc devices
+```
+
+ヘルスチェックは `{"ok":true}` を返します。一覧にはローカルマシンと `lab-linux` が出ます。初回接続のあと、`lab-linux` の `"authorized"` は `true` になります。
+
+```json
+{
+  "id": "7c2e1a90-4b11-4f0a-9c3d-2f8a1b6e5d44",
+  "name": "lab-linux",
+  "platform": "linux",
+  "host": "192.168.1.21",
+  "port": 17890,
+  "online": true,
+  "authorized": true
+}
+```
+
+既定の `all` モードでは、`lab-linux` が初回接続を通知し、`lab-mac` を記憶します:
+
+```text
+first connection from lab-mac (...); allowing without token verification
+```
+
+![2 台のピアの初回接続](docs/images/pairing.png)
+
+### 3. コマンドを実行して画面を取得する
+
+`npx mpc devices` が返した `id` を使います:
+
+```bash
+npx mpc exec --device 7c2e1a90-4b11-4f0a-9c3d-2f8a1b6e5d44 -- uname -a
+npx mpc screenshot --device 7c2e1a90-4b11-4f0a-9c3d-2f8a1b6e5d44 --out lab-linux.png
+```
+
+`exec` はリモートのコマンド、stdout、stderr、終了コードを返します。`screenshot` は PNG を書き出し、画像サイズとパスを表示します。`lab-linux` から `lab-mac` を操作する場合も同じコマンドです。
+
+### 4. Cursor にほかのマシンを操作させる
+
+`lab-mac` でこのリポジトリを Cursor で開き、`mpc` MCP サーバーを有効にします。そのあと次のように依頼します:
+
+```text
+LAN デバイスを一覧し、lab-linux で uname -a を実行して、画面を取得してください。
+```
+
+エージェントは先に `list_devices` を呼び、続いて `lab-linux` のデバイス id で `run_command` と `computer_observe` を呼びます。
+
+![Cursor にほかのマシンを操作させる](docs/images/agent-control.png)
+
+### 5. ホワイトリストの確認コードでペアリングする
+
+受け入れ側がホワイトリスト方式の場合:
+
+```bash
+npx mpc access whitelist
+```
+
+初回接続では、両方のマシンに同じ 6 桁コードが表示されます。受け入れ側で確認します:
+
+```bash
+npx mpc pair pending
+npx mpc pair confirm 042681
+```
+
+確認が終わるまで、`npx mpc devices` ではそのピアの `"authorized"` が `false` のままです。
 
 ## 動作要件
 

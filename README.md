@@ -18,19 +18,99 @@ LAN MCP toolkit for cross-platform testing. Every machine is an equal peer: it c
 
 ## Architecture
 
-```
-Cursor / Agent                         Cursor / Agent
-      │ stdio                                │ stdio
-      ▼                                      ▼
- Peer A (MCP + LAN node)  ◄──── LAN ────►  Peer B (MCP + LAN node)
-      │                                      │
-      └──────── mDNS + UDP broadcast ────────┘
-```
+![Every machine is an equal peer](docs/images/architecture.png)
 
 - Every machine runs the same peer process. There is no dedicated control machine.
 - A peer listens for incoming control, and it can discover and operate every other peer.
 - MCP can be started on any machine. Starting MCP also starts the local peer.
 - Peers listen on TCP `17890` by default. Discovery broadcasts use UDP `17891`.
+
+## Usage demo
+
+This walkthrough uses two machines on the same LAN: `lab-mac` at `192.168.1.20` and `lab-linux` at `192.168.1.21`. After pairing, either machine can control the other.
+
+![Usage flow on two machines](docs/images/usage-flow.png)
+
+### 1. Start a peer on each machine
+
+On both machines:
+
+```bash
+npx mpc agent
+```
+
+A successful start prints a LAN URL such as `http://192.168.1.20:17890`. Leave that process running.
+
+### 2. Check health, then list devices
+
+On `lab-mac`:
+
+```bash
+curl http://127.0.0.1:17890/health
+npx mpc devices
+```
+
+Health returns `{"ok":true}`. The device list includes the local machine and `lab-linux`. After the first connection, `lab-linux` has `"authorized": true`.
+
+```json
+{
+  "id": "7c2e1a90-4b11-4f0a-9c3d-2f8a1b6e5d44",
+  "name": "lab-linux",
+  "platform": "linux",
+  "host": "192.168.1.21",
+  "port": 17890,
+  "online": true,
+  "authorized": true
+}
+```
+
+In the default `all` mode, `lab-linux` prints a first-connection prompt and remembers `lab-mac`:
+
+```text
+first connection from lab-mac (...); allowing without token verification
+```
+
+![First connection between two peers](docs/images/pairing.png)
+
+### 3. Run a command and capture the screen
+
+Use the `id` from `npx mpc devices`:
+
+```bash
+npx mpc exec --device 7c2e1a90-4b11-4f0a-9c3d-2f8a1b6e5d44 -- uname -a
+npx mpc screenshot --device 7c2e1a90-4b11-4f0a-9c3d-2f8a1b6e5d44 --out lab-linux.png
+```
+
+`exec` returns the remote command, stdout, stderr, and exit code. `screenshot` writes a PNG and prints the image size and path. The same commands work from `lab-linux` against `lab-mac`.
+
+### 4. Ask Cursor to operate the other machine
+
+Open this repo in Cursor on `lab-mac` and enable the `mpc` MCP server. Then ask:
+
+```text
+List LAN devices, run uname -a on lab-linux, and capture its screen.
+```
+
+The agent calls `list_devices`, then `run_command` and `computer_observe` with the `lab-linux` device id.
+
+![Ask Cursor to operate another machine](docs/images/agent-control.png)
+
+### 5. Pair with a whitelist code
+
+If the accessed machine uses whitelist mode:
+
+```bash
+npx mpc access whitelist
+```
+
+The first connection shows the same 6-digit code on both machines. Confirm it on the accessed machine:
+
+```bash
+npx mpc pair pending
+npx mpc pair confirm 042681
+```
+
+Until that confirm succeeds, `npx mpc devices` shows the peer with `"authorized": false`.
 
 ## Requirements
 
